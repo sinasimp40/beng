@@ -34,8 +34,13 @@ export function ProductDetailModal({
   const hasVariants = product?.variants && product.variants.length > 0;
   const allOptions = useMemo(() => {
     if (!product) return [];
-    if (!hasVariants) return [product];
-    return [product, ...product.variants!];
+    const options = hasVariants ? [product, ...product.variants!] : [product];
+    // Natural numeric ordering keeps plans intuitive: 10M, 50M, 500M,
+    // rather than putting a text value such as 50M after 500M.
+    return [...options].sort((a, b) => a.name.localeCompare(b.name, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    }));
   }, [product, hasVariants]);
 
   const activeProduct = useMemo(() => {

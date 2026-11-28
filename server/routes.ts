@@ -770,8 +770,12 @@ async function syncMiraiProducts() {
 type MiraiActivityEntry = {
   id: string;
   action: "redeem_new" | "redeem_renew" | "check";
+  // These are the only secret values included in normal Admin activity responses.
   code?: string;
   apiKey?: string;
+  // Full values are encrypted at rest and never returned from the list endpoint.
+  protectedCode?: string;
+  protectedApiKey?: string;
   actorEmail?: string;
   actorUserId?: string;
   guest?: boolean;
@@ -779,13 +783,45 @@ type MiraiActivityEntry = {
   createdAt: string;
 };
 
+type PublicMiraiActivityEntry = Pick<MiraiActivityEntry, "id" | "action" | "code" | "apiKey" | "actorEmail" | "actorUserId" | "guest" | "ip" | "createdAt"> & { secretsAvailable: boolean };
+
 function parseMiraiActivity(raw?: string): MiraiActivityEntry[] {
   try {
-    const entries = JSON.parse(raw || "[]");
-    return Array.isArray(entries) ? entries.slice(0, 200) : [];
+    const entries: unknown = JSON.parse(raw || "[]");
+    return Array.isArray(entries) ? entries.slice(0, 200) as MiraiActivityEntry[] : [];
   } catch {
     return [];
   }
+}
+
+function toPublicMiraiActivity(entries: MiraiActivityEntry[]): PublicMiraiActivityEntry[] {
+  // Deliberately enumerate returned properties: encrypted values must never
+  // accidentally reach the browser in a routine activity-list response.
+  return entries.map(({ id, action, code, apiKey, protectedCode, protectedApiKey, actorEmail, actorUserId, guest, ip, createdAt }) => ({
+    id, action, code, apiKey, actorEmail, actorUserId, guest, ip, createdAt,
+    secretsAvailable: Boolean(protectedCode || protectedApiKey),
+  }));
+}
+
+const miraiRevealAttempts = new Map<string, { count: number; resetAt: number }>();
+const MIRAI_REVEAL_MAX_ATTEMPTS = 5;
+const MIRAI_REVEAL_WINDOW_MS = 10 * 60 * 1000;
+
+function canAttemptMiraiReveal(userId: string): boolean {
+  const now = Date.now();
+  const state = miraiRevealAttempts.get(userId);
+  if (!state || state.resetAt <= now) return true;
+  return state.count < MIRAI_REVEAL_MAX_ATTEMPTS;
+}
+
+function recordMiraiRevealFailure(userId: string): void {
+  const now = Date.now();
+  const existing = miraiRevealAttempts.get(userId);
+  if (!existing || existing.resetAt <= now) {
+    miraiRevealAttempts.set(userId, { count: 1, resetAt: now + MIRAI_REVEAL_WINDOW_MS });
+    return;
+  }
+  existing.count += 1;
 }
 
 function requestIdentity(req: Request) {
@@ -802,7 +838,19 @@ async function addMiraiActivity(req: Request, action: MiraiActivityEntry["action
   const mask = (value: string) => value.length > 10 ? `${value.slice(0, 5)}****${value.slice(-4)}` : "****";
   const identity = requestIdentity(req);
   const ip = (req.ip || req.headers["x-forwarded-for"]?.toString().split(",")[0].trim() || req.socket.remoteAddress || "").replace(/^::ffff:/, "");
-  previous.unshift({ id: crypto.randomUUID(), action, code: mask(code), apiKey: apiKey ? mask(apiKey) : undefined, ...identity, ip, createdAt: new Date().toISOString() });
+  previous.unshift({
+    id: crypto.randomUUID(),
+    action,
+    code: mask(code),
+    apiKey: apiKey ? mask(apiKey) : undefined,
+    // Keep the full values encrypted so a verified Admin can view newly
+    // recorded activity later. Older records only have the masked fields.
+    protectedCode: encryptToken(code),
+    protectedApiKey: apiKey ? encryptToken(apiKey) : undefined,
+    ...identity,
+    ip,
+    createdAt: new Date().toISOString(),
+  });
   await storage.setSetting("mirai_activity_log", JSON.stringify(previous.slice(0, 200)));
 }
 // Start background order polling (every 30 seconds)
@@ -2257,9 +2305,51 @@ export async function registerRoutes(
       const configured = await miraiConfigured();
       if (!configured) return res.json({ configured: false });
       const [balance, vndPerUsd, activity] = await Promise.all([getMiraiBalance(), getMiraiUsdRate(), storage.getSetting("mirai_activity_log")]);
-      res.json({ configured: true, balance, vndPerUsd, activity: parseMiraiActivity(activity) });
+      res.json({ configured: true, balance, vndPerUsd, activity: toPublicMiraiActivity(parseMiraiActivity(activity)) });
     } catch (error: any) {
       res.status(502).json({ configured: true, error: error.message || "Mirai connection failed" });
+    }
+  });
+
+  // Viewing an activity secret is intentionally separate from loading the
+  // activity list. The current Admin password is required for every request.
+  app.post("/api/admin/mirai/activity/:id/reveal", requireAdmin, async (req, res) => {
+    const auth = getRequestSession(req);
+    if (!auth || auth.session.role !== "admin") return res.status(401).json({ error: "Session expired" });
+    if (!canAttemptMiraiReveal(auth.session.userId)) {
+      return res.status(429).json({ error: "Too many password attempts. Try again in 10 minutes." });
+    }
+
+    try {
+      const input = z.object({ password: z.string().min(1).max(256) }).strict().parse(req.body);
+      const user = await storage.getUser(auth.session.userId);
+      if (!user || user.role !== "admin" || !(await verifyPassword(input.password, user.password))) {
+        recordMiraiRevealFailure(auth.session.userId);
+        return res.status(401).json({ error: "Admin password is incorrect" });
+      }
+      miraiRevealAttempts.delete(auth.session.userId);
+
+      const entries = parseMiraiActivity(await storage.getSetting("mirai_activity_log"));
+      const entry = entries.find(item => item.id === req.params.id);
+      if (!entry) return res.status(404).json({ error: "Activity entry was not found" });
+      if (!entry.protectedCode && !entry.protectedApiKey) {
+        return res.status(410).json({ error: "Full secrets are unavailable for activity recorded before protected logging was enabled" });
+      }
+
+      let code: string | undefined;
+      let apiKey: string | undefined;
+      try {
+        code = entry.protectedCode ? decryptToken(entry.protectedCode) : undefined;
+        apiKey = entry.protectedApiKey ? decryptToken(entry.protectedApiKey) : undefined;
+      } catch {
+        // Do not reveal encryption/decryption details or secret material.
+        return res.status(500).json({ error: "This activity secret could not be read" });
+      }
+      res.json({ id: entry.id, code, apiKey });
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error: "Enter your admin password" });
+      console.error("Mirai activity reveal failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ error: "Could not reveal activity secrets" });
     }
   });
 
