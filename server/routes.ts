@@ -767,7 +767,19 @@ async function syncMiraiProducts() {
   return { balance, products: imported, vndPerUsd };
 }
 
-function parseMiraiActivity(raw?: string) {
+type MiraiActivityEntry = {
+  id: string;
+  action: "redeem_new" | "redeem_renew" | "check";
+  code?: string;
+  apiKey?: string;
+  actorEmail?: string;
+  actorUserId?: string;
+  guest?: boolean;
+  ip?: string;
+  createdAt: string;
+};
+
+function parseMiraiActivity(raw?: string): MiraiActivityEntry[] {
   try {
     const entries = JSON.parse(raw || "[]");
     return Array.isArray(entries) ? entries.slice(0, 200) : [];
@@ -776,10 +788,21 @@ function parseMiraiActivity(raw?: string) {
   }
 }
 
-async function addMiraiActivity(action: "redeem_new" | "redeem_renew", code: string, apiKey?: string) {
+function requestIdentity(req: Request) {
+  const auth = getRequestSession(req);
+  return {
+    actorEmail: auth?.session.email,
+    actorUserId: auth?.session.userId,
+    guest: !auth,
+  };
+}
+
+async function addMiraiActivity(req: Request, action: MiraiActivityEntry["action"], code: string, apiKey?: string) {
   const previous = parseMiraiActivity(await storage.getSetting("mirai_activity_log"));
   const mask = (value: string) => value.length > 10 ? `${value.slice(0, 5)}****${value.slice(-4)}` : "****";
-  previous.unshift({ id: crypto.randomUUID(), action, code: mask(code), apiKey: apiKey ? mask(apiKey) : undefined, createdAt: new Date().toISOString() });
+  const identity = requestIdentity(req);
+  const ip = (req.ip || req.headers["x-forwarded-for"]?.toString().split(",")[0].trim() || req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+  previous.unshift({ id: crypto.randomUUID(), action, code: mask(code), apiKey: apiKey ? mask(apiKey) : undefined, ...identity, ip, createdAt: new Date().toISOString() });
   await storage.setSetting("mirai_activity_log", JSON.stringify(previous.slice(0, 200)));
 }
 // Start background order polling (every 30 seconds)
@@ -2290,7 +2313,7 @@ export async function registerRoutes(
     try {
       const code = z.string().trim().min(6).max(200).parse(req.body.code);
       const result = await redeemAccessCode(code);
-      try { await addMiraiActivity("redeem_new", code, result.api_key); } catch { console.error("Redeem succeeded; activity log could not be updated."); }
+      try { await addMiraiActivity(req, "redeem_new", code, result.api_key); } catch { console.error("Redeem succeeded; activity log could not be updated."); }
       res.json(result);
     } catch (error) {
       res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter a valid access code" : "This access code could not be redeemed" });
@@ -2310,7 +2333,7 @@ export async function registerRoutes(
     try {
       const input = z.object({ code: z.string().trim().min(6).max(200), apiKey: z.string().trim().min(6).max(300) }).parse(req.body);
       const result = await renewAccessCode(input.code, input.apiKey);
-      try { await addMiraiActivity("redeem_renew", input.code, input.apiKey); } catch { console.error("Renewal succeeded; activity log could not be updated."); }
+      try { await addMiraiActivity(req, "redeem_renew", input.code, input.apiKey); } catch { console.error("Renewal succeeded; activity log could not be updated."); }
       res.json(result);
     } catch (error) {
       res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter both the access code and API key" : "This access key could not be renewed" });
@@ -2371,6 +2394,7 @@ export async function registerRoutes(
       const text = await upstream.text();
       const body = JSON.parse(text || "{}");
       if (!upstream.ok || body.success === false) return res.status(upstream.status).json({ error: body.message || "The API key could not be checked" });
+      try { await addMiraiActivity(req, "check", apiKey, apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
       res.json(body.data ?? body);
     } catch (error) {
       res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" });

@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { AdminPagination } from "@/components/admin/admin-pagination";
 
 interface OrdersTableProps {
   orders: Order[];
@@ -77,6 +78,8 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
   const [refundOrder, setRefundOrder] = useState<Order | null>(null);
   const [refundReason, setRefundReason] = useState("");
   const [retryOrder, setRetryOrder] = useState<Order | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
 
   const syncMutation = useMutation({
     mutationFn: async () => {
@@ -184,6 +187,10 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
     return matchesSearch && matchesStatus;
   });
 
+  const pageCount = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleOrders = filteredOrders.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row gap-3">
@@ -192,14 +199,14 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
           <Input
             placeholder="Search orders by ID, product, email, or stock sent..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             className="pl-9"
             data-testid="input-search-orders"
           />
         </div>
         <div className="flex items-center gap-2">
           <Filter className="w-4 h-4 text-muted-foreground" />
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
             <SelectTrigger className="w-[140px]" data-testid="select-filter-status">
               <SelectValue placeholder="Filter status" />
             </SelectTrigger>
@@ -244,7 +251,7 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
           </p>
         </div>
       ) : (
-        <div className="rounded-md border border-card-border overflow-hidden">
+        <div className="space-y-4"><div className="overflow-x-auto rounded-md border border-card-border">
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/30">
@@ -261,7 +268,7 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredOrders.map((order) => {
+              {visibleOrders.map((order) => {
                 const status = statusConfig[order.status] || statusConfig.pending;
                 const canRefund = (order.status === "completed" || order.status === "finished") && !!(order as any).userId && !(order as any).refundedAt;
                 const deliveryStatus = order.deliveryStatus || "pending";
@@ -459,6 +466,8 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
               })}
             </TableBody>
           </Table>
+        </div>
+        <AdminPagination page={currentPage} pageSize={pageSize} total={filteredOrders.length} label="orders" onPageChange={setPage} />
         </div>
       )}
       <AlertDialog open={!!refundOrder} onOpenChange={(open) => !open && setRefundOrder(null)}>

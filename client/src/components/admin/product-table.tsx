@@ -35,6 +35,7 @@ import { Package, Pencil, Trash2, Search, Filter, Flame, EyeOff, Eye, X, Link2, 
 import { apiRequest } from "@/lib/queryClient";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { AdminPagination } from "@/components/admin/admin-pagination";
 
 interface ProductTableProps {
   products: ProductWithVariants[];
@@ -79,6 +80,8 @@ export function ProductTable({
   const [linkingGroupTitle, setLinkingGroupTitle] = useState("");
   const [savedLinkingGroupTitle, setSavedLinkingGroupTitle] = useState("");
   const [savingGroupTitle, setSavingGroupTitle] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const { toast } = useToast();
 
   const filteredProducts = (() => {
@@ -100,7 +103,10 @@ export function ProductTable({
       return matchesSearch && matchesCategory && matchesStatus && matchesHot;
     });
 
-    const parents = filtered.filter(p => !p.parentId).sort((a, b) => (b.isHot || 0) - (a.isHot || 0));
+    const parents = filtered.filter(p => !p.parentId).sort((a, b) => {
+      const nameOrder = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+      return nameOrder || (b.isHot || 0) - (a.isHot || 0);
+    });
     const result: typeof filtered = [];
     for (const parent of parents) {
       result.push(parent);
@@ -113,6 +119,9 @@ export function ProductTable({
   })();
 
   const categories = CATEGORIES.filter((c) => c !== "All");
+  const pageCount = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleProducts = filteredProducts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const getParentName = (parentId: string | null) => {
     if (!parentId) return null;
@@ -178,14 +187,14 @@ export function ProductTable({
           <Input
             placeholder="Search products by name or description..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             className="pl-9"
             data-testid="input-search-products"
           />
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Filter className="w-4 h-4 text-muted-foreground shrink-0" />
-          <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+          <Select value={categoryFilter} onValueChange={(value) => { setCategoryFilter(value); setPage(1); }}>
             <SelectTrigger className="w-[150px]" data-testid="select-filter-category">
               <SelectValue placeholder="Category" />
             </SelectTrigger>
@@ -198,7 +207,7 @@ export function ProductTable({
               ))}
             </SelectContent>
           </Select>
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
             <SelectTrigger className="w-[130px]" data-testid="select-filter-status">
               <SelectValue placeholder="Status" />
             </SelectTrigger>
@@ -212,7 +221,7 @@ export function ProductTable({
               </SelectItem>
             </SelectContent>
           </Select>
-          <Select value={hotFilter} onValueChange={setHotFilter}>
+          <Select value={hotFilter} onValueChange={(value) => { setHotFilter(value); setPage(1); }}>
             <SelectTrigger className="w-[130px]" data-testid="select-filter-hot">
               <SelectValue placeholder="Hot" />
             </SelectTrigger>
@@ -293,6 +302,7 @@ export function ProductTable({
           </p>
         </div>
       ) : (
+        <div className="space-y-4">
         <div className="rounded-md border border-card-border overflow-hidden">
           <Table>
             <TableHeader>
@@ -307,7 +317,7 @@ export function ProductTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredProducts.map((product) => (
+              {visibleProducts.map((product) => (
                 <TableRow key={product.id} data-testid={`row-product-${product.id}`}>
                   <TableCell>
                     <div className="relative w-12 h-12 rounded-md overflow-hidden bg-muted">
@@ -479,6 +489,8 @@ export function ProductTable({
             </TableBody>
           </Table>
         </div>
+        <AdminPagination page={currentPage} pageSize={pageSize} total={filteredProducts.length} label="products" onPageChange={setPage} />
+      </div>
       )}
     </div>
   );

@@ -14,6 +14,7 @@ import { useOrderUpdates } from "@/hooks/use-order-updates";
 import { Search, Users, Eye, Package, Globe, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Order, SafeUser } from "@shared/schema";
+import { AdminPagination } from "@/components/admin/admin-pagination";
 
 interface AdminUser {
   email: string;
@@ -34,6 +35,8 @@ export function UsersTable() {
   const [newEmail, setNewEmail] = useState("");
   const [creditAmount, setCreditAmount] = useState("");
   const [creditReason, setCreditReason] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const creditIdempotencyRef = useRef<string | null>(null);
 
   // WebSocket for real-time order updates
@@ -313,6 +316,10 @@ export function UsersTable() {
     );
   }, [mergedUsers, searchQuery]);
 
+  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleUsers = filteredUsers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   const getStatusColor = (status: string) => {
     switch (status) {
       case "finished":
@@ -341,7 +348,7 @@ export function UsersTable() {
           <Input
             placeholder="Search by email or IP address..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             className="pl-9"
             data-testid="input-search-users"
           />
@@ -353,7 +360,7 @@ export function UsersTable() {
       </div>
 
       {/* Mobile: Card-based layout */}
-      <div className="sm:hidden space-y-3">
+      <div className="xl:hidden space-y-3">
         {filteredUsers.length === 0 ? (
           <Card>
             <CardContent className="p-8 text-center text-muted-foreground">
@@ -362,7 +369,7 @@ export function UsersTable() {
             </CardContent>
           </Card>
         ) : (
-          filteredUsers.map((user) => {
+          visibleUsers.map((user) => {
             const registeredUser = getRegisteredUser(user.email);
             return (
               <Card key={user.email} data-testid={`card-user-${user.email}`}>
@@ -474,17 +481,18 @@ export function UsersTable() {
         )}
       </div>
 
+      <div className="xl:hidden"><AdminPagination page={currentPage} pageSize={pageSize} total={filteredUsers.length} label="users" onPageChange={setPage} /></div>
       {/* Desktop: Table layout */}
-      <Card className="hidden sm:block">
+      <Card className="hidden xl:block">
         <CardContent className="p-0">
           <table className="w-full">
             <thead>
               <tr className="border-b border-border">
-                <th className="text-left p-4 font-medium text-muted-foreground">Email</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Status</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Orders</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Total Spent</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Credit</th>
+                <th className="w-[24%] text-left p-4 font-medium text-muted-foreground">Email</th>
+                <th className="w-[11%] text-left p-4 font-medium text-muted-foreground">Status</th>
+                <th className="w-[8%] text-left p-4 font-medium text-muted-foreground">Orders</th>
+                <th className="w-[11%] text-left p-4 font-medium text-muted-foreground">Total Spent</th>
+                <th className="w-[9%] text-left p-4 font-medium text-muted-foreground">Credit</th>
                 <th className="text-left p-4 font-medium text-muted-foreground hidden lg:table-cell">Last Order</th>
                 <th className="text-left p-4 font-medium text-muted-foreground hidden xl:table-cell">IPs</th>
                 <th className="text-right p-4 font-medium text-muted-foreground">Actions</th>
@@ -499,11 +507,11 @@ export function UsersTable() {
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((user) => {
+                visibleUsers.map((user) => {
                   const registeredUser = getRegisteredUser(user.email);
                   return (
                     <tr key={user.email} className="border-b border-border last:border-0" data-testid={`row-user-${user.email}`}>
-                      <td className="p-4 font-medium">{user.email}</td>
+                      <td className="truncate p-4 font-medium" title={user.email}>{user.email}</td>
                       <td className="p-4">
                         {registeredUser ? (
                           registeredUser.banned === 1 ? (
@@ -601,6 +609,7 @@ export function UsersTable() {
               )}
             </tbody>
           </table>
+          <div className="border-t px-4 pb-2"><AdminPagination page={currentPage} pageSize={pageSize} total={filteredUsers.length} label="users" onPageChange={setPage} /></div>
         </CardContent>
       </Card>
 

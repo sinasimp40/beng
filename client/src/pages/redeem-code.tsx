@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Header } from "@/components/header";
 import { ParticleBackground } from "@/components/particle-background";
 import { useShopSettings } from "@/hooks/use-shop-settings";
+import { useAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -41,6 +42,7 @@ const statusLabel = (item: HistoryItem) => item.status === "error" ? "Error" : "
 export default function RedeemCodePage() {
   const [search, setSearch] = useState("");
   const { shopName } = useShopSettings();
+  const { token } = useAuth();
   const { toast } = useToast();
   const [code, setCode] = useState("");
   const [existingKey, setExistingKey] = useState("");
@@ -113,7 +115,7 @@ const setupConfig = useMemo(() => {
       : `API Provider: OpenAI Compatible\nBase URL: ${openAiBaseUrl}\nAPI Key:  ${apiKey}\nModel ID: ${model}`;
     return { commands, config };
   }, [setupApp, setupKey, setupModel, setupSmall, setupMedium, setupLarge, setupOpus, setupSonnet, setupHaiku, setupTelegramToken, setupTelegramUser, setupMeta, model, small, medium, large, opus, sonnet, haiku, publicOrigin, openAiBaseUrl, anthropicBaseUrl]);
-  const call = async <T,>(url: string, body: unknown = {}) => { const response = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || "Request failed"); return data as T; };
+  const call = async <T,>(url: string, body: unknown = {}) => { const response = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || "Request failed"); return data as T; };
   const loadHistory = async () => { const items: HistoryItem[] = []; let page = 1; let totalPages = 1; do { const data = await call<HistoryResponse>("/api/access/history", { page, pageSize: 50 }); items.push(...(data.items || [])); totalPages = Math.max(1, Number(data.total_pages || 1)); page += 1; } while (page <= totalPages && page <= 40); setHistory(items); };
   const previewMutation = useMutation({ mutationFn: () => call<Preview>("/api/access/preview", { code }), onSuccess: data => { setPreview(data); setResult(null); setResultAction(null); }, onError: (e: Error) => { setPreview(null); setResult(null); setResultAction(null); toast({ title: "Code unavailable", description: e.message, variant: "destructive" }); } });
   const redeem = useMutation({ mutationFn: () => call<ApiKey>("/api/access/redeem", { code }), onSuccess: data => { setResult(data); setResultAction("create"); toast({ title: "New API key created", description: "Copy your key now and keep it private." }); }, onError: (e: Error) => toast({ title: "Could not create API key", description: e.message, variant: "destructive" }) });

@@ -31,11 +31,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus, Pencil, Trash2, Loader2, Quote, Star } from "lucide-react";
+import { AdminPagination } from "@/components/admin/admin-pagination";
 
 export function ReviewsSettings() {
   const { toast } = useToast();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingReview, setEditingReview] = useState<Review | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const [formData, setFormData] = useState({
     customerName: "",
     rating: "5",
@@ -55,6 +58,9 @@ export function ReviewsSettings() {
     },
   });
   const reviews = reviewsData?.reviews ?? [];
+  const pageCount = Math.max(1, Math.ceil(reviews.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleReviews = reviews.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const createMutation = useMutation({
     mutationFn: async (data: InsertReview) => {
@@ -182,7 +188,7 @@ export function ReviewsSettings() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {reviews.map((review) => (
+                  {visibleReviews.map((review) => (
                     <TableRow key={review.id}>
                       <TableCell>
                         <span className="text-sm font-medium">{review.customerName}</span>
@@ -233,6 +239,7 @@ export function ReviewsSettings() {
                   ))}
                 </TableBody>
               </Table>
+              <AdminPagination page={currentPage} pageSize={pageSize} total={reviews.length} label="reviews" onPageChange={setPage} />
             </div>
           )}
         </CardContent>

@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Link2, Plus, Copy, Trash2, Loader2, Users, CalendarDays, CalendarRange, MousePointerClick } from "lucide-react";
+import { AdminPagination } from "@/components/admin/admin-pagination";
 
 type Referral = { id: string; code: string; label: string; destination: string; enabled: number; createdAt: string; total: number; daily: number; weekly: number; monthly: number };
 const periodCards = [
@@ -27,8 +28,13 @@ export function ReferralLinks() {
   const reconnectAttempts = useRef(0);
   const [label, setLabel] = useState("");
   const [destination, setDestination] = useState("/");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const { data: referrals = [], isLoading, isError } = useQuery<Referral[]>({ queryKey: ["/api/admin/referrals"], refetchInterval: 30_000 });
   const totals = useMemo(() => referrals.reduce((out, link) => ({ daily: out.daily + Number(link.daily || 0), weekly: out.weekly + Number(link.weekly || 0), monthly: out.monthly + Number(link.monthly || 0), total: out.total + Number(link.total || 0) }), { daily: 0, weekly: 0, monthly: 0, total: 0 }), [referrals]);
+  const pageCount = Math.max(1, Math.ceil(referrals.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleReferrals = referrals.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   useEffect(() => {
     if (!token) return;
@@ -111,12 +117,13 @@ export function ReferralLinks() {
       <CardHeader><CardTitle>Referral performance</CardTitle></CardHeader>
       <CardContent>
         {isLoading ? <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div> : isError ? <p className="py-10 text-center text-sm text-destructive">Could not load referral links.</p> : referrals.length === 0 ? <div className="rounded-lg border border-dashed py-12 text-center"><Link2 className="mx-auto mb-3 h-8 w-8 text-muted-foreground/50" /><p className="font-medium">No referral links yet</p><p className="mt-1 text-sm text-muted-foreground">Create a link above to start tracking visits.</p></div> : <div className="space-y-3">
-          {referrals.map(link => <div key={link.id} className="grid gap-4 rounded-lg border p-4 xl:grid-cols-[minmax(220px,1.2fr)_minmax(220px,1.4fr)_repeat(4,minmax(75px,.5fr))_auto] xl:items-center">
+          {visibleReferrals.map(link => <div key={link.id} className="grid gap-4 rounded-lg border p-4 xl:grid-cols-[minmax(220px,1.2fr)_minmax(220px,1.4fr)_repeat(4,minmax(75px,.5fr))_auto] xl:items-center">
             <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{link.label}</p><Badge variant={link.enabled ? "secondary" : "outline"}>{link.enabled ? "Active" : "Paused"}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">Destination: {link.destination}</p><p className="mt-1 text-xs text-muted-foreground">Created {new Date(link.createdAt).toLocaleDateString()}</p></div>
             <div className="flex min-w-0 items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-2 text-xs" title={urlFor(link.code)}>{urlFor(link.code)}</code><Button size="icon" variant="outline" aria-label="Copy referral URL" title="Copy referral URL" onClick={() => void copyUrl(link.code)}><Copy className="h-4 w-4" /></Button></div>
             {periodCards.map(({ key, label: title }) => <div key={key} className="flex justify-between gap-2 text-sm xl:block"><span className="text-muted-foreground xl:text-xs">{title}</span><p className="font-semibold tabular-nums xl:mt-1">{Number(link[key] || 0).toLocaleString()}</p></div>)}
             <div className="flex items-center justify-end gap-3 border-t pt-3 xl:border-0 xl:pt-0"><div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">{link.enabled ? "On" : "Off"}</span><Switch checked={Boolean(link.enabled)} aria-label={`${link.enabled ? "Pause" : "Activate"} ${link.label}`} onCheckedChange={enabled => updateMutation.mutate({ id: link.id, enabled })} disabled={updateMutation.isPending} /></div><Button size="icon" variant="ghost" aria-label="Delete referral link" title="Delete referral link and its visit history" onClick={() => { if (window.confirm(`Delete "${link.label}" and its visit history?`)) deleteMutation.mutate(link.id); }} disabled={deleteMutation.isPending}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>
           </div>)}
+          <AdminPagination page={currentPage} pageSize={pageSize} total={referrals.length} label="links" onPageChange={setPage} />
         </div>}
       </CardContent>
     </Card>
