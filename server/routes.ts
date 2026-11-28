@@ -2965,15 +2965,23 @@ export async function registerRoutes(
     const auth = getRequestSession(req)!;
     try {
       const input = z.object({
-        amountCents: z.coerce.number().int().min(-1_000_000).max(1_000_000)
-          .refine(value => value !== 0, "Amount cannot be zero"),
+        amountDollars: z.string().trim()
+          .regex(/^[+-]?(?:\$?(?:\d+(?:\.\d{1,2})?|\.\d{1,2}))$/, "Enter a dollar amount with up to two decimal places"),
         reason: z.string().trim().min(3).max(500),
       }).parse(req.body);
+      const amountText = input.amountDollars.replace(/^([+-])\$/, "$1");
+      const negative = amountText.startsWith("-");
+      const unsigned = amountText.replace(/^[+-]/, "").replace(/^\$/, "");
+      const [wholePart, fractionPart = ""] = unsigned.split(".");
+      const amountCents = (negative ? -1 : 1) * (Number(wholePart || "0") * 100 + Number(fractionPart.padEnd(2, "0")));
+      if (!Number.isSafeInteger(amountCents) || amountCents === 0 || amountCents < -1_000_000 || amountCents > 1_000_000) {
+        return res.status(400).json({ error: "Amount must be between -$10,000.00 and $10,000.00 and cannot be zero" });
+      }
       const idempotencyKey = z.string().min(16).max(200)
         .parse(req.headers["x-idempotency-key"]);
       const result = await creditStorage.adjustCredit({
         userId: req.params.userId,
-        amountCents: input.amountCents,
+        amountCents,
         reason: input.reason,
         actorUserId: auth.session.userId,
         actorEmail: auth.session.email,
