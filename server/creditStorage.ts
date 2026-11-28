@@ -511,7 +511,6 @@ export class CreditStorage {
   async purchaseWithCredit(params: {
     orderId: string;
     userId: string;
-    ipAddress?: string | null;
     lines: CreditPurchaseLine[];
     idempotencyKey?: string;
   }): Promise<{ order: Order; transaction: CreditTransaction; user: User; productIds: string[] }> {
@@ -613,7 +612,6 @@ export class CreditStorage {
         createdAt: new Date().toISOString(),
         sentStock: deliveredSections.join("\n\n"),
         deliveryStatus: "pending",
-        ipAddress: params.ipAddress || null,
         paymentMethod: "credit",
       }).returning();
 

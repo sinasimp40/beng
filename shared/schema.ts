@@ -331,7 +331,6 @@ export const orders = pgTable("orders", {
   deliveryLastRetriedAt: text("delivery_last_retried_at"),
   deliveryLastRetriedBy: varchar("delivery_last_retried_by"),
   deliveryLastRetriedByEmail: text("delivery_last_retried_by_email"),
-  ipAddress: text("ip_address"),
   paymentMethod: text("payment_method").notNull().default("crypto"),
   refundedAt: text("refunded_at"),
   refundedBy: varchar("refunded_by"),

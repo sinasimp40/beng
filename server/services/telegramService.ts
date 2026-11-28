@@ -29,10 +29,6 @@ export async function sendOrderNotification(
       message += `📧 Email: ${order.email}\n`;
     }
     
-    if (order.ipAddress) {
-      message += `🌐 IP: ${order.ipAddress}\n`;
-    }
-    
     if (order.payCurrency) {
       message += `💎 Crypto: ${order.payCurrency.toUpperCase()}\n`;
     }

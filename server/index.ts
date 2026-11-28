@@ -6,6 +6,7 @@ import { createServer } from "http";
 import { storage } from "./storage";
 import { emailService } from "./email";
 import { initializeEncryption } from "./services/databaseBackupService";
+import { removePersistentIpTracking } from "./services/privacyCleanup";
 import { setupSecurity } from "./security";
 import { ensureUploadDir, getUploadDir } from "./imageStorage";
 
@@ -253,6 +254,9 @@ app.use((req, res, next) => {
     
     console.log("[Startup] Initializing encryption...");
     await initializeEncryption();
+
+    console.log("[Startup] Removing stored IP tracking...");
+    await removePersistentIpTracking();
     
     console.log("[Startup] Registering routes...");
     await registerRoutes(httpServer, app);

@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useOrderUpdates } from "@/hooks/use-order-updates";
-import { Search, Users, Eye, Package, Globe, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards } from "lucide-react";
+import { Search, Users, Eye, Package, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Order, SafeUser } from "@shared/schema";
 import { AdminPagination } from "@/components/admin/admin-pagination";
@@ -21,7 +21,6 @@ interface AdminUser {
   orderCount: number;
   totalSpent: number;
   lastOrder: string;
-  ips: string[];
 }
 
 export function UsersTable() {
@@ -299,7 +298,6 @@ export function UsersTable() {
           orderCount: 0,
           totalSpent: 0,
           lastOrder: ru.createdAt || "",
-          ips: [],
         });
       }
     });
@@ -310,10 +308,7 @@ export function UsersTable() {
   const filteredUsers = useMemo(() => {
     if (!searchQuery) return mergedUsers;
     const q = searchQuery.toLowerCase();
-    return mergedUsers.filter(u => 
-      u.email.toLowerCase().includes(q) || 
-      u.ips.some(ip => ip.includes(q))
-    );
+    return mergedUsers.filter(u => u.email.toLowerCase().includes(q));
   }, [mergedUsers, searchQuery]);
 
   const pageCount = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
@@ -346,7 +341,7 @@ export function UsersTable() {
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
-            placeholder="Search by email or IP address..."
+            placeholder="Search by email..."
             value={searchQuery}
             onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             className="pl-9"
@@ -462,17 +457,6 @@ export function UsersTable() {
                       <span className="text-muted-foreground text-xs">Last Order</span>
                       <p>{new Date(user.lastOrder).toLocaleDateString()}</p>
                     </div>
-                    <div>
-                      <span className="text-muted-foreground text-xs">IPs</span>
-                      <div className="flex flex-wrap gap-1 mt-0.5">
-                        {user.ips.slice(0, 1).map((ip) => (
-                          <span key={ip} className="text-xs font-mono text-muted-foreground">{ip}</span>
-                        ))}
-                        {user.ips.length > 1 && (
-                          <span className="text-xs text-muted-foreground">+{user.ips.length - 1} more</span>
-                        )}
-                      </div>
-                    </div>
                   </div>
                 </CardContent>
               </Card>
@@ -494,7 +478,6 @@ export function UsersTable() {
                 <th className="w-[11%] text-left p-4 font-medium text-muted-foreground">Total Spent</th>
                 <th className="w-[9%] text-left p-4 font-medium text-muted-foreground">Credit</th>
                 <th className="text-left p-4 font-medium text-muted-foreground hidden lg:table-cell">Last Order</th>
-                <th className="text-left p-4 font-medium text-muted-foreground hidden xl:table-cell">IPs</th>
                 <th className="text-right p-4 font-medium text-muted-foreground">Actions</th>
               </tr>
             </thead>
@@ -538,18 +521,6 @@ export function UsersTable() {
                       </td>
                       <td className="p-4 text-sm text-muted-foreground hidden lg:table-cell">
                         {new Date(user.lastOrder).toLocaleDateString()}
-                      </td>
-                      <td className="p-4 hidden xl:table-cell">
-                        <div className="flex flex-wrap gap-1">
-                          {user.ips.slice(0, 2).map((ip) => (
-                            <Badge key={ip} variant="outline" className="text-xs font-mono">
-                              {ip}
-                            </Badge>
-                          ))}
-                          {user.ips.length > 2 && (
-                            <Badge variant="outline" className="text-xs">+{user.ips.length - 2}</Badge>
-                          )}
-                        </div>
                       </td>
                       <td className="p-4 text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -656,12 +627,6 @@ export function UsersTable() {
                             <Calendar className="w-3 h-3" />Date:
                           </span>
                           <p>{new Date(order.createdAt).toLocaleString()}</p>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground flex items-center gap-1">
-                            <Globe className="w-3 h-3" />IP Address:
-                          </span>
-                          <p className="font-mono text-xs">{order.ipAddress || "Unknown"}</p>
                         </div>
                         <div>
                           <span className="text-muted-foreground">Currency:</span>

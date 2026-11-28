@@ -97,7 +97,6 @@ describe("account credit integrity", () => {
     const result = await creditStorage.purchaseWithCredit({
       orderId: newOrderId(),
       userId: user.id,
-      ipAddress: "127.0.0.1",
       lines: [{ productId: product.id, quantity: 1 }],
       idempotencyKey: randomUUID(),
     });

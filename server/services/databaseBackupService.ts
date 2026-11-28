@@ -37,6 +37,31 @@ function describeImportError(error: any): string {
   return 'This row could not be imported; check the server log for details';
 }
 
+function withoutIpAddress(row: Record<string, unknown>): Record<string, unknown> {
+  const sanitized = { ...row };
+  delete sanitized.ipAddress;
+  delete sanitized.ip_address;
+  return sanitized;
+}
+
+function sanitizeSettingValue(key: string, value: string): string {
+  if (key !== 'mirai_activity_log') return value;
+  try {
+    const activity: unknown = JSON.parse(value || '[]');
+    if (!Array.isArray(activity)) return value;
+    return JSON.stringify(activity.map(entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+      const sanitized = { ...(entry as Record<string, unknown>) };
+      delete sanitized.ip;
+      delete sanitized.ipAddress;
+      delete sanitized.ip_address;
+      return sanitized;
+    }));
+  } catch {
+    return value;
+  }
+}
+
 const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
 
 let cachedEncryptionKey: string | null = null;
@@ -213,18 +238,22 @@ export async function exportDatabase(
       
       // For settings table, decrypt sensitive values so they can be re-encrypted on import
       let processedData = rows as Record<string, unknown>[];
+      if (name === 'orders') {
+        processedData = rows.map(row => withoutIpAddress(row as Record<string, unknown>));
+      }
       if (name === 'settings') {
         processedData = rows.map((row: any) => {
+          const sanitizedValue = sanitizeSettingValue(String(row.key), String(row.value ?? ''));
           if (row.key === 'telegram_bot_token' && row.value) {
             try {
               const decrypted = decryptToken(row.value);
               // Mark as decrypted so import knows to encrypt it
               return { ...row, value: `PLAIN:${decrypted}` };
             } catch {
-              return row;
+              return { ...row, value: sanitizedValue };
             }
           }
-          return row;
+          return { ...row, value: sanitizedValue };
         });
       }
       
@@ -414,7 +443,7 @@ export async function importDatabase(
             // Settings table has unique constraint on 'key' column
             // Use upsert: update value if key exists, otherwise insert
             const settingRow = row as { id: string; key: string; value: string };
-            let valueToSave = settingRow.value;
+            let valueToSave = sanitizeSettingValue(settingRow.key, settingRow.value);
             
             // Handle telegram_bot_token specially
             if (settingRow.key === 'telegram_bot_token' && settingRow.value) {
@@ -491,6 +520,8 @@ export async function importDatabase(
           } else if (tableName === 'orders') {
             // Orders table - check by id and upsert
             const orderRow = row as any;
+            delete orderRow.ipAddress;
+            delete orderRow.ip_address;
             const existing = await db.select().from(orders).where(eq(orders.id, orderRow.id));
             if (existing.length > 0) {
               await db.update(orders).set({
@@ -511,7 +542,6 @@ export async function importDatabase(
                 deliveryAttemptedAt: orderRow.deliveryAttemptedAt || null,
                 deliveryAttempts: orderRow.deliveryAttempts || 0,
                 deliveryLeaseId: orderRow.deliveryLeaseId || null,
-                ipAddress: orderRow.ipAddress,
                 paymentMethod: orderRow.paymentMethod || 'crypto',
                 refundedAt: orderRow.refundedAt || null,
                 refundedBy: orderRow.refundedBy || null,

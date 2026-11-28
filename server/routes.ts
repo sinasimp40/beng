@@ -779,11 +779,10 @@ type MiraiActivityEntry = {
   actorEmail?: string;
   actorUserId?: string;
   guest?: boolean;
-  ip?: string;
   createdAt: string;
 };
 
-type PublicMiraiActivityEntry = Pick<MiraiActivityEntry, "id" | "action" | "code" | "apiKey" | "actorEmail" | "actorUserId" | "guest" | "ip" | "createdAt"> & { secretsAvailable: boolean };
+type PublicMiraiActivityEntry = Pick<MiraiActivityEntry, "id" | "action" | "code" | "apiKey" | "actorEmail" | "actorUserId" | "guest" | "createdAt"> & { secretsAvailable: boolean };
 
 function parseMiraiActivity(raw?: string): MiraiActivityEntry[] {
   try {
@@ -797,8 +796,8 @@ function parseMiraiActivity(raw?: string): MiraiActivityEntry[] {
 function toPublicMiraiActivity(entries: MiraiActivityEntry[]): PublicMiraiActivityEntry[] {
   // Deliberately enumerate returned properties: encrypted values must never
   // accidentally reach the browser in a routine activity-list response.
-  return entries.map(({ id, action, code, apiKey, protectedCode, protectedApiKey, actorEmail, actorUserId, guest, ip, createdAt }) => ({
-    id, action, code, apiKey, actorEmail, actorUserId, guest, ip, createdAt,
+  return entries.map(({ id, action, code, apiKey, protectedCode, protectedApiKey, actorEmail, actorUserId, guest, createdAt }) => ({
+    id, action, code, apiKey, actorEmail, actorUserId, guest, createdAt,
     secretsAvailable: Boolean(protectedCode || protectedApiKey),
   }));
 }
@@ -837,7 +836,6 @@ async function addMiraiActivity(req: Request, action: MiraiActivityEntry["action
   const previous = parseMiraiActivity(await storage.getSetting("mirai_activity_log"));
   const mask = (value: string) => value.length > 10 ? `${value.slice(0, 5)}****${value.slice(-4)}` : "****";
   const identity = requestIdentity(req);
-  const ip = (req.ip || req.headers["x-forwarded-for"]?.toString().split(",")[0].trim() || req.socket.remoteAddress || "").replace(/^::ffff:/, "");
   previous.unshift({
     id: crypto.randomUUID(),
     action,
@@ -848,7 +846,6 @@ async function addMiraiActivity(req: Request, action: MiraiActivityEntry["action
     protectedCode: encryptToken(code),
     protectedApiKey: apiKey ? encryptToken(apiKey) : undefined,
     ...identity,
-    ip,
     createdAt: new Date().toISOString(),
   });
   await storage.setSetting("mirai_activity_log", JSON.stringify(previous.slice(0, 200)));
@@ -1814,7 +1811,7 @@ export async function registerRoutes(
   app.get("/api/admin/users", requireAdmin, async (req, res) => {
     try {
       const orders = await storage.getAllOrders();
-      const usersMap = new Map<string, { email: string; orderCount: number; totalSpent: number; lastOrder: string; ips: Set<string> }>();
+      const usersMap = new Map<string, { email: string; orderCount: number; totalSpent: number; lastOrder: string }>();
       
       orders.forEach(order => {
         if (!order.email) return;
@@ -1825,24 +1822,17 @@ export async function registerRoutes(
           if (new Date(order.createdAt) > new Date(existing.lastOrder)) {
             existing.lastOrder = order.createdAt;
           }
-          if (order.ipAddress) existing.ips.add(order.ipAddress);
         } else {
           usersMap.set(order.email, {
             email: order.email,
             orderCount: 1,
             totalSpent: order.totalAmount,
             lastOrder: order.createdAt,
-            ips: new Set(order.ipAddress ? [order.ipAddress] : []),
           });
         }
       });
       
-      const users = Array.from(usersMap.values()).map(u => ({
-        ...u,
-        ips: Array.from(u.ips),
-      }));
-      
-      res.json(users);
+      res.json(Array.from(usersMap.values()));
     } catch (error) {
       console.error("Error fetching users:", error);
       res.status(500).json({ error: "Failed to fetch users" });
@@ -2107,18 +2097,7 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Insufficient stock" });
       }
 
-      // Capture client IP address (req.ip uses trust proxy setting)
-      const ipAddress = req.ip || 
-                        req.headers['x-forwarded-for']?.toString().split(',')[0].trim() || 
-                        req.headers['x-real-ip']?.toString() || 
-                        req.socket.remoteAddress || 
-                        'unknown';
-
-      // Create order with IP
-      const order = await storage.createOrder({
-        ...validatedData,
-        ipAddress,
-      });
+      const order = await storage.createOrder(validatedData);
 
       // Reduce product stock and broadcast update
       const updatedProduct = await storage.updateProduct(product.id, {
@@ -3141,13 +3120,6 @@ export async function registerRoutes(
         ? checkoutLines[0].displayName
         : `${checkoutLines.length} products`;
 
-      // Capture client IP address
-      const ipAddress = req.ip || 
-                        req.headers['x-forwarded-for']?.toString().split(',')[0].trim() || 
-                        req.headers['x-real-ip']?.toString() || 
-                        req.socket.remoteAddress || 
-                        'unknown';
-
       if (paymentMethod === "credit") {
         if (!auth) {
           return res.status(401).json({ error: "Sign in to pay with account credit" });
@@ -3157,7 +3129,6 @@ export async function registerRoutes(
         const purchase = await creditStorage.purchaseWithCredit({
           orderId,
           userId: auth.session.userId,
-          ipAddress,
           lines: Array.from(quantitiesByProduct).map(([lineProductId, lineQuantity]) => ({
             productId: lineProductId,
             quantity: lineQuantity,
@@ -3203,7 +3174,6 @@ export async function registerRoutes(
         status: "creating",
         email: checkoutEmail,
         createdAt: new Date().toISOString(),
-        ipAddress,
         paymentMethod: "crypto",
       }, checkoutLines.map(line => ({
         orderId,
