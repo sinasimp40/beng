@@ -1,4 +1,4 @@
-import type { Express, Request, Response, NextFunction } from "express";
+import { type Express, type Request, type Response, type NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { createHash, randomBytes } from "node:crypto";
@@ -19,7 +19,7 @@ import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
 import type { Order } from "@shared/schema";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
-import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage } from "./imageStorage";
+import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 
 const usageCookieNames = new Set<string>();
 
@@ -2263,9 +2263,16 @@ export async function registerRoutes(
   });
   app.post("/api/admin/images", requireAdmin, async (req, res) => {
     try {
-      const input = z.object({ dataUrl: z.string().min(32).max(8_000_000), fileName: z.string().max(255).optional() }).parse(req.body);
+      const input = z.object({ dataUrl: z.string().min(32), fileName: z.string().max(255).optional() }).parse(req.body);
       res.status(201).json(await saveUploadedImage(input.dataUrl));
     } catch (error: any) { res.status(error instanceof z.ZodError ? 400 : 400).json({ error: error.message || "Image upload failed" }); }
+  });
+  // Stream binary uploads to disk so the application does not impose an image
+  // size cap or buffer the request body in Express before upload completes.
+  app.post("/api/admin/images/upload", requireAdmin, async (req, res) => {
+    try {
+      res.status(201).json(await saveUploadedImageStream(req));
+    } catch (error: any) { res.status(400).json({ error: error.message || "Image upload failed" }); }
   });
   app.delete("/api/admin/images/:name", requireAdmin, async (req, res) => {
     try {

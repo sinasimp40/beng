@@ -447,6 +447,10 @@ server {
     include /etc/letsencrypt/options-ssl-nginx.conf;
     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
+    # Do not impose an Nginx request-body cap on hosted image uploads. The
+    # application streams uploads straight to disk and validates their format.
+    client_max_body_size 0;
+
     # Security headers
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-XSS-Protection "1; mode=block" always;

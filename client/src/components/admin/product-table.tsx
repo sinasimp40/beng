@@ -45,6 +45,33 @@ interface ProductTableProps {
   isDeleting?: boolean;
 }
 
+// Split text into numeric and non-numeric tokens so names such as "50M Token
+// 2D" sort before "100M Token 1D" instead of being grouped at the end or
+// ordered differently by each browser's locale implementation.
+function naturalProductNameCompare(left: string, right: string): number {
+  const tokenize = (value: string) => value.trim().toLocaleLowerCase().match(/\d+(?:\.\d+)?|\D+/g) || [];
+  const a = tokenize(left);
+  const b = tokenize(right);
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const aToken = a[index];
+    const bToken = b[index];
+    if (aToken === undefined) return -1;
+    if (bToken === undefined) return 1;
+    const aNumber = /^\d/.test(aToken);
+    const bNumber = /^\d/.test(bToken);
+    if (aNumber && bNumber) {
+      const difference = Number(aToken) - Number(bToken);
+      if (difference) return difference;
+      continue;
+    }
+    if (aNumber !== bNumber) return aNumber ? -1 : 1;
+    const difference = aToken.localeCompare(bToken, undefined, { sensitivity: "base" });
+    if (difference) return difference;
+  }
+  return left.localeCompare(right, undefined, { sensitivity: "base" });
+}
+
 function ProductTableSkeleton() {
   return (
     <div className="space-y-3">
@@ -104,16 +131,20 @@ export function ProductTable({
     });
 
     const parents = filtered.filter(p => !p.parentId).sort((a, b) => {
-      const nameOrder = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+      const nameOrder = naturalProductNameCompare(a.name, b.name);
       return nameOrder || (b.isHot || 0) - (a.isHot || 0);
     });
     const result: typeof filtered = [];
     for (const parent of parents) {
       result.push(parent);
-      const children = filtered.filter(p => p.parentId === parent.id);
+      const children = filtered
+        .filter(p => p.parentId === parent.id)
+        .sort((a, b) => naturalProductNameCompare(a.name, b.name));
       result.push(...children);
     }
-    const orphanChildren = filtered.filter(p => p.parentId && !parents.some(parent => parent.id === p.parentId));
+    const orphanChildren = filtered
+      .filter(p => p.parentId && !parents.some(parent => parent.id === p.parentId))
+      .sort((a, b) => naturalProductNameCompare(a.name, b.name));
     result.push(...orphanChildren);
     return result;
   })();

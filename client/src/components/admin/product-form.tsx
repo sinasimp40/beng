@@ -27,6 +27,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
 import { CountryFlag } from "@/components/country-flag";
 import { Save, X, Search, Check, Flame, Eye, EyeOff, ImagePlus, Loader2 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -67,6 +68,7 @@ export function ProductForm({
 }: ProductFormProps) {
   const [countrySearch, setCountrySearch] = useState("");
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageUploadProgress, setImageUploadProgress] = useState(0);
   const [imageUploadError, setImageUploadError] = useState("");
   const imageInputRef = useRef<HTMLInputElement>(null);
   const isCustomCategory = product?.category && !CATEGORIES.includes(product.category as any);
@@ -98,14 +100,16 @@ export function ProductForm({
   const handleImageUpload = async (file?: File) => {
     if (!file) return;
     setUploadingImage(true);
+    setImageUploadProgress(0);
     setImageUploadError("");
     try {
-      const image = await uploadImageFile(file);
+      const image = await uploadImageFile(file, setImageUploadProgress);
       form.setValue("imageUrl", image.url, { shouldDirty: true, shouldValidate: true });
     } catch (error) {
       setImageUploadError(error instanceof Error ? error.message : "Could not upload image");
     } finally {
       setUploadingImage(false);
+      setImageUploadProgress(0);
       if (imageInputRef.current) imageInputRef.current.value = "";
     }
   };
@@ -239,6 +243,7 @@ export function ProductForm({
                     </Button>
                   </div>
                   {imageUploadError && <p className="text-xs text-destructive">{imageUploadError}</p>}
+                  {uploadingImage && <div className="space-y-1.5"><div className="flex justify-between text-xs text-muted-foreground"><span>Uploading image…</span><span className="tabular-nums">{imageUploadProgress}%</span></div><Progress value={imageUploadProgress} className="h-2" aria-label={`Image upload ${imageUploadProgress}% complete`} /></div>}
                   {imageUrl && <div className="mt-3 flex items-center gap-3 rounded-lg border bg-muted/30 p-3"><img src={imageUrl} alt="Product preview" className="h-16 w-16 rounded-md object-contain bg-white" /><p className="min-w-0 break-all text-xs text-muted-foreground">{imageUrl}</p></div>}
                   <p className="text-xs text-muted-foreground">External URLs are supported, or upload an image to host it on your site.</p>
                   <FormMessage />
