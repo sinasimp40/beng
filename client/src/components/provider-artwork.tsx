@@ -23,9 +23,50 @@ const setupArtwork: Record<string, { name: string; mark: Mark }> = { vietcode: {
 
 export function SetupAppArtwork({ id }: { id: string }) { const artwork = setupArtwork[id.toLowerCase()]; if (!artwork) return null; return <span aria-label={artwork.name} title={artwork.name} className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-black/10 bg-white p-1.5 shadow-sm" style={{ color: artwork.mark.color }}><ArtworkImage key={artwork.mark.image ?? artwork.mark.name} mark={artwork.mark} size="setup" /></span>; }
 
-// Explicit aliases ensure catalog punctuation/version changes never leave a reported model without provider artwork.
-const MODEL_FAMILIES: Array<[RegExp, keyof typeof marks]> = [[/^kimi-k3(?:\.1)?(?:-|$)/i, "kimi"], [/^qwen3\.8-max$/i, "qwen"], [/^deepseek-v4(?:\.1)?-(?:pro|flash)$/i, "deepseek"], [/^glm-5\.3-flash$/i, "glm"], [/^hy3$/i, "hy3"]];
-export function modelMarks(models: string[], group?: string): Mark[] { if (/^full\b/i.test((group || "").trim())) return [marks.claude, marks.gpt]; const text = `${group || ""} ${models.join(" ")}`.toLowerCase(); const detected = new Set<keyof typeof marks>(); for (const model of models) for (const [pattern, family] of MODEL_FAMILIES) if (pattern.test(model.trim())) detected.add(family); const ordered = ["vietcode", "openclaw", "opencode", "hermes", "roo", "claude", "codex", "gemini", "deepseek", "qwen", "kimi", "glm", "hy3", "gpt"] as const; for (const family of ordered) { if (family === "roo" ? /\broo(?:\s|-)?code\b/i.test(text) : family === "gpt" ? /\b(?:gpt|chatgpt|openai)\b/i.test(text) : text.includes(family)) detected.add(family); } return ordered.filter(family => detected.has(family)).map(family => marks[family]); }
+// Model IDs are matched one at a time for the public catalog. This avoids
+// group labels (for example "FULL") adding unrelated provider logos.
+const MODEL_FAMILIES: Array<[RegExp, keyof typeof marks]> = [
+  [/^(?:ccmax-)?claude-/i, "claude"],
+  [/^gpt-/i, "gpt"],
+  [/^gemini-/i, "gemini"],
+  [/^deepseek-/i, "deepseek"],
+  [/^qwen/i, "qwen"],
+  [/^kimi-/i, "kimi"],
+  [/^glm-/i, "glm"],
+  [/^hy3$/i, "hy3"],
+];
+
+function familyForModel(model: string): Mark | undefined {
+  const normalized = model.trim();
+  const found = MODEL_FAMILIES.find(([pattern]) => pattern.test(normalized));
+  return found ? marks[found[1]] : undefined;
+}
+
+export function ModelProviderMark({ model, size = "small" }: { model: string; size?: "small" | "large" }) {
+  const mark = familyForModel(model);
+  if (!mark) return null;
+  return (
+    <span
+      title={mark.name}
+      aria-label={mark.name}
+      className={`grid shrink-0 place-items-center overflow-hidden rounded-lg border border-border bg-white p-1 shadow-[inset_0_1px_1px_rgba(255,255,255,0.3),0_3px_0_-1px_rgba(0,0,0,0.12)] ${size === "large" ? "h-11 w-11" : "h-8 w-8"}`}
+      style={{ color: mark.color, backgroundColor: mark.image ? "#ffffff" : `${mark.color}20` }}
+    >
+      <ArtworkImage key={mark.image ?? mark.name} mark={mark} size={size === "large" ? "large" : "small"} />
+    </span>
+  );
+}
+
+export function modelMarks(models: string[], group?: string): Mark[] {
+  const detected = new Set<Mark>();
+  for (const model of models) {
+    const mark = familyForModel(model);
+    if (mark) detected.add(mark);
+  }
+  if (!detected.size && /^full\b/i.test((group || "").trim())) return [marks.claude, marks.gpt];
+  return [...detected];
+}
+
 function ArtworkImage({ mark, size }: { mark: Mark; size: "small" | "large" | "setup" }) { const [imageFailed, setImageFailed] = useState(false); const Icon = mark.Icon; const dimensions = size === "setup" ? "h-11 w-11" : size === "large" ? "h-7 w-7" : "h-6 w-6"; const monogram = mark.name.split(/[\s/-]+/).filter(Boolean).slice(0, 2).map(word => word[0]).join("").toUpperCase(); if (mark.image && !imageFailed) return <img src={mark.image} alt="" aria-hidden="true" width={size === "setup" ? 44 : undefined} height={size === "setup" ? 44 : undefined} decoding="async" className={`${dimensions} object-contain drop-shadow-sm`} onError={() => setImageFailed(true)} />; return mark.image ? <span aria-hidden="true" className={`grid ${dimensions} place-items-center font-bold leading-none tracking-tight text-current ${size === "setup" ? "text-base" : "text-[10px]"}`}>{monogram}</span> : <Icon aria-hidden="true" className={`${dimensions} drop-shadow-sm`} />; }
 export function ProviderMark({ id, large = false }: { id: string; large?: boolean }) { const key = id.toLowerCase(); const mark: Mark = marks[key] || (key.includes("claude") ? marks.claude : key.includes("codex") ? marks.codex : key.includes("openclaw") ? marks.openclaw : key.includes("opencode") ? marks.opencode : key.includes("open") ? marks.openai : key.includes("roo") ? marks.roo : key.includes("hermes") ? marks.hermes : key.includes("vietcode") ? marks.vietcode : key.includes("cline") ? marks.cline : key.includes("telegram") ? marks.telegram : marks.vietcode); return <span aria-label={mark.name} title={mark.name} className={`grid shrink-0 place-items-center rounded-xl border border-border bg-gradient-to-br from-white/20 via-white/5 to-black/10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.35),0_4px_0_-1px_rgba(0,0,0,0.12),0_8px_16px_-10px_currentColor] ${large ? "h-12 w-12" : "h-9 w-9"}`} style={{ color: mark.color, backgroundColor: mark.image ? "#ffffff" : `${mark.color}20` }}><ArtworkImage key={mark.image ?? mark.name} mark={mark} size={large ? "large" : "small"} /></span>; }
 export function ModelArtwork({ models, group }: { models: string[]; group?: string }) { const artwork = modelMarks(models, group); if (!artwork.length) return null; return <div className="flex shrink-0 flex-wrap items-center gap-1.5" aria-label={`AI providers: ${artwork.map(mark => mark.name).join(", ")}`}>{artwork.map(mark => <span key={mark.name} title={mark.name} className="grid h-10 w-10 place-items-center overflow-hidden rounded-lg border border-border bg-white p-1 shadow-[inset_0_1px_1px_rgba(255,255,255,0.3),0_3px_0_-1px_rgba(0,0,0,0.12)]" style={{ color: mark.color, backgroundColor: mark.image ? "#ffffff" : `${mark.color}20` }}><ArtworkImage key={mark.image ?? mark.name} mark={mark} size="small" /></span>)}</div>; }

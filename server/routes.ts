@@ -16,7 +16,7 @@ import { exportDatabase, importDatabase, generateJobId, encryptToken, decryptTok
 import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, sendCreditTopupNotification, sendReferralVisitNotification } from "./services/telegramService";
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
-import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
+import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
 import type { Order } from "@shared/schema";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
@@ -2382,6 +2382,55 @@ export async function registerRoutes(
       }));
     } catch {
       res.status(503).json({ error: "Access catalog is temporarily unavailable" });
+    }
+  });
+
+  // Per-model catalog used by the public Models & pricing table. Ratios and
+  // active flags come from the live upstream catalog; groups and plan prices
+  // are resolved against the store's own products so admin price changes flow
+  // through without a second source of truth.
+  app.get("/api/access/models", async (_req, res) => {
+    try {
+      const [catalog, storeProducts] = await Promise.all([
+        getMiraiModelCatalog(),
+        storage.getAllProducts(),
+      ]);
+      const productsByCode = new Map(storeProducts.filter(product => product.providerPackageCode)
+        .map(product => [product.providerPackageCode!, product]));
+      // The public catalog includes package codes, exact model membership, and
+      // groups, so model browsing remains useful even before reseller setup.
+      // Retail prices are never used here; BuyBit product prices are authoritative.
+      const plans = (catalog.packages || []).map(pkg => {
+        const product = productsByCode.get(pkg.code);
+        const group = pkg.group || product?.category || providerCategory(pkg.group);
+        return {
+          code: pkg.code,
+          group,
+          name: product?.name || providerProductName(pkg),
+          quotaTokens: pkg.quota_tokens,
+          durationSeconds: pkg.duration_seconds,
+          models: pkg.models || [],
+          priceUsd: product?.price,
+          available: Boolean(product?.enabled === 1 && product?.providerAvailable !== 0 && product.stock > 0),
+        };
+      });
+      const memberships = new Map<string, Set<string>>();
+      for (const plan of plans) {
+        for (const model of plan.models) {
+          const groups = memberships.get(model) || new Set<string>();
+          groups.add(plan.group);
+          memberships.set(model, groups);
+        }
+      }
+      const models = catalog.models.map(model => ({
+        id: model.model,
+        ratio: model.ratio,
+        active: typeof model.active === "boolean" ? model.active : null,
+        groups: [...(memberships.get(model.model) || [])],
+      }));
+      res.json({ models, plans, businessDay: catalog.business_day || null });
+    } catch {
+      res.status(503).json({ error: "Model catalog is temporarily unavailable" });
     }
   });
 

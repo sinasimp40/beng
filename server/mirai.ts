@@ -140,6 +140,41 @@ export async function getMiraiBalance() {
   return request<{ balance_vnd: number; discount_bps?: number; tier?: string }>("/balance");
 }
 
+export interface MiraiCatalogModel {
+  model: string;
+  ratio: number;
+  active?: boolean;
+}
+
+export interface MiraiCatalogPackage {
+  code: string;
+  group?: string;
+  name: string;
+  quota_tokens?: number;
+  duration_seconds?: number;
+  models?: string[];
+}
+
+export interface MiraiModelCatalog {
+  business_day?: string;
+  models: MiraiCatalogModel[];
+  packages?: MiraiCatalogPackage[];
+}
+
+// Public upstream catalog. No reseller credential is sent to this endpoint.
+// Package membership and BuyBit selling state are still resolved server-side.
+export async function getMiraiModelCatalog(): Promise<MiraiModelCatalog> {
+  const response = await fetch(MIRAI_PUBLIC_API_URL + "/mirai/catalog", {
+    headers: { Accept: "application/json", "User-Agent": "BuyBit-Access-Catalog/1.0" },
+    signal: AbortSignal.timeout(15000),
+  });
+  const payload = await response.json().catch(() => null) as MiraiResponse<MiraiModelCatalog> | null;
+  if (!response.ok || !payload?.success || !payload.data?.models) {
+    throw new MiraiRequestError(payload?.message || payload?.error || "Model catalog unavailable", response.status);
+  }
+  return payload.data;
+}
+
 export async function getMiraiPackages() {
   return request<MiraiPackage[]>("/packages");
 }
