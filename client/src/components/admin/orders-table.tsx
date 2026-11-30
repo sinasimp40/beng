@@ -10,14 +10,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -251,247 +243,116 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
           </p>
         </div>
       ) : (
-        <div className="space-y-4"><div className="overflow-x-auto rounded-md border border-card-border">
-          <Table>
-            <TableHeader>
-              <TableRow className="bg-muted/30">
-                <TableHead>Order ID</TableHead>
-                <TableHead>Product</TableHead>
-                <TableHead className="hidden md:table-cell">Email</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-                <TableHead className="hidden sm:table-cell">Currency</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Delivery</TableHead>
-                <TableHead className="hidden xl:table-cell">Sent Stock</TableHead>
-                <TableHead className="hidden lg:table-cell">Date</TableHead>
-                <TableHead className="w-12"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visibleOrders.map((order) => {
-                const status = statusConfig[order.status] || statusConfig.pending;
-                const canRefund = (order.status === "completed" || order.status === "finished") && !!(order as any).userId && !(order as any).refundedAt;
-                const deliveryStatus = order.deliveryStatus || "pending";
-                const canRetryDelivery =
-                  order.status === "fulfillment_failed" &&
-                  deliveryStatus === "exhausted" &&
-                  order.deliveryRetryCount < MAX_MANUAL_DELIVERY_RETRIES;
-                return (
-                  <TableRow key={order.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <code className="text-xs font-mono text-primary truncate max-w-[120px]">
-                          {order.orderId}
-                        </code>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 w-6 p-0"
-                          onClick={() => copyText(order.orderId, "Order ID")}
-                        >
-                          <Copy className="w-3 h-3" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <span className="font-medium text-foreground text-sm truncate max-w-[150px] block">
-                        {order.productName || "Unknown Product"}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        Qty: {order.quantity}
-                      </span>
-                      <div className="mt-2 xl:hidden min-w-0">
-                        <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                          Sent stock
-                        </div>
-                        {order.sentStock ? (
-                          <div className="flex min-w-0 items-start gap-1.5">
-                            <code className="min-w-0 break-all text-[11px] font-mono leading-4 text-green-400">
-                              {order.sentStock}
-                            </code>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 w-6 shrink-0 p-0"
-                              onClick={() => copyText(order.sentStock!, "Stock")}
-                              aria-label="Copy sent stock"
-                              title="Copy sent stock"
-                            >
-                              <Copy className="w-3 h-3" />
-                            </Button>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">-</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="hidden md:table-cell">
-                      <span className="text-sm text-muted-foreground truncate max-w-[150px] block">
-                        {order.email || "-"}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span className="font-medium text-foreground">
-                        ${order.totalAmount.toFixed(2)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="hidden sm:table-cell">
-                      {order.payCurrency ? (
-                        <Badge variant="outline" className="uppercase text-xs">
-                          {order.payCurrency}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge className={`${status.color} border gap-1 text-xs`}>
-                        {status.icon}
-                        {status.label}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="space-y-1">
-                        <Badge
-                          variant="outline"
-                          className={
-                            deliveryStatus === "exhausted"
-                              ? "border-red-500/40 text-red-400"
-                              : deliveryStatus === "sent"
-                                ? "border-green-500/40 text-green-400"
-                                : deliveryStatus === "sending"
-                                  ? "border-blue-500/40 text-blue-400"
-                                  : "text-muted-foreground"
-                          }
-                        >
-                          {deliveryStatus === "exhausted"
-                            ? "Delivery exhausted"
-                            : deliveryStatus === "sent"
-                              ? "Delivery sent"
-                              : deliveryStatus === "sending"
-                                ? "Email sending"
-                                : deliveryStatus === "failed"
-                                  ? "Delivery retrying"
-                                  : "Delivery queued"}
-                        </Badge>
-                        <div className="text-xs text-muted-foreground">
-                          {order.deliveryAttempts} automatic attempt{order.deliveryAttempts === 1 ? "" : "s"}
-                          {order.deliveryRetryCount > 0 ? ` · ${order.deliveryRetryCount}/${MAX_MANUAL_DELIVERY_RETRIES} manual reset${order.deliveryRetryCount === 1 ? "" : "s"}` : ""}
-                        </div>
-                        {order.deliveryLastError && (
-                          <div className="max-w-[220px] truncate text-xs text-red-400" title={order.deliveryLastError}>
-                            {order.deliveryLastError}
-                          </div>
-                        )}
-                        {order.deliveryLastRetriedAt && (
-                          <div className="text-xs text-muted-foreground" title={order.deliveryLastRetriedByEmail || undefined}>
-                            Last reset {formatDate(order.deliveryLastRetriedAt)}
-                          </div>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="hidden xl:table-cell">
-                      {order.sentStock ? (
-                        <div className="flex items-center gap-2">
-                          <code className="text-xs font-mono text-green-400 truncate max-w-[150px]">
-                            {order.sentStock}
-                          </code>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 w-6 p-0"
-                            onClick={() => copyText(order.sentStock!, "Stock")}
-                          >
-                            <Copy className="w-3 h-3" />
+        <div className="space-y-4">
+          <div className="space-y-3">
+            {visibleOrders.map((order) => {
+              const status = statusConfig[order.status] || statusConfig.pending;
+              const canRefund = (order.status === "completed" || order.status === "finished") && !!(order as any).userId && !(order as any).refundedAt;
+              const deliveryStatus = order.deliveryStatus || "pending";
+              const canRetryDelivery =
+                order.status === "fulfillment_failed" &&
+                deliveryStatus === "exhausted" &&
+                order.deliveryRetryCount < MAX_MANUAL_DELIVERY_RETRIES;
+              return (
+                <article key={order.id} className="min-w-0 overflow-hidden rounded-xl border border-card-border bg-card">
+                  <div className="flex flex-col gap-4 p-4 sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <code className="min-w-0 break-all font-mono text-xs font-medium text-primary">{order.orderId}</code>
+                          <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => copyText(order.orderId, "Order ID")} aria-label="Copy order ID" title="Copy order ID">
+                            <Copy className="h-3 w-3" />
                           </Button>
                         </div>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="hidden lg:table-cell">
-                      <span className="text-sm text-muted-foreground">
-                        {formatDate(order.createdAt)}
-                      </span>
-                    </TableCell>
-                    <TableCell>
+                        <p className="mt-1 text-xs text-muted-foreground">{formatDate(order.createdAt)}</p>
+                      </div>
+                      <Badge className={`${status.color} shrink-0 gap-1 border text-xs`}>{status.icon}{status.label}</Badge>
+                    </div>
+
+                    <div className="grid min-w-0 gap-3 border-t pt-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-semibold text-foreground">{order.productName || "Unknown Product"}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                          <span>Qty {order.quantity}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="break-all">{order.email || "No email"}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 sm:flex-col sm:items-end">
+                        <p className="font-bold tabular-nums text-foreground">${order.totalAmount.toFixed(2)}</p>
+                        {order.payCurrency ? <Badge variant="outline" className="uppercase text-[10px]">{order.payCurrency}</Badge> : <span className="text-xs text-muted-foreground">No currency</span>}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Delivery</span>
+                        <Badge variant="outline" className={deliveryStatus === "exhausted" ? "border-red-500/40 text-red-400" : deliveryStatus === "sent" ? "border-green-500/40 text-green-400" : deliveryStatus === "sending" ? "border-blue-500/40 text-blue-400" : "text-muted-foreground"}>
+                          {deliveryStatus === "exhausted" ? "Delivery exhausted" : deliveryStatus === "sent" ? "Delivery sent" : deliveryStatus === "sending" ? "Email sending" : deliveryStatus === "failed" ? "Delivery retrying" : "Delivery queued"}
+                        </Badge>
+                      </div>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {order.deliveryAttempts} automatic attempt{order.deliveryAttempts === 1 ? "" : "s"}
+                        {order.deliveryRetryCount > 0 ? ` · ${order.deliveryRetryCount}/${MAX_MANUAL_DELIVERY_RETRIES} manual reset${order.deliveryRetryCount === 1 ? "" : "s"}` : ""}
+                      </p>
+                      {order.deliveryLastError && <p className="mt-1 break-words text-xs text-red-400">{order.deliveryLastError}</p>}
+                      {order.deliveryLastRetriedAt && <p className="mt-1 break-words text-xs text-muted-foreground">Last reset {formatDate(order.deliveryLastRetriedAt)}</p>}
+                    </div>
+
+                    <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Sent stock</span>
+                        {order.sentStock && <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={() => copyText(order.sentStock!, "Stock")}><Copy className="h-3 w-3" />Copy</Button>}
+                      </div>
+                      {order.sentStock ? <code className="mt-1 block max-h-28 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-5 text-green-400">{order.sentStock}</code> : <p className="mt-1 text-xs text-muted-foreground">Not delivered yet.</p>}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 border-t pt-3">
                       {canRetryDelivery && (
                         <AlertDialog open={retryOrder?.id === order.id} onOpenChange={(open) => !open && setRetryOrder(null)}>
                           <AlertDialogTrigger asChild>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="mr-2 gap-1 border-red-500/40 text-red-400 hover:bg-red-500/10"
-                              onClick={() => setRetryOrder(order)}
-                              data-testid={`button-retry-delivery-${order.id}`}
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              Retry delivery
+                            <Button variant="outline" size="sm" className="gap-1 border-red-500/40 text-red-400 hover:bg-red-500/10" onClick={() => setRetryOrder(order)} data-testid={`button-retry-delivery-${order.id}`}>
+                              <RefreshCw className="h-3.5 w-3.5" />Retry delivery
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>Retry order delivery?</AlertDialogTitle>
-                              <AlertDialogDescription>
-                                This resets the exhausted email delivery for order "{order.orderId}" and starts another bounded attempt window. It does not charge the customer or restore stock. The action will be recorded with your admin identity.
-                              </AlertDialogDescription>
+                              <AlertDialogDescription>This resets the exhausted email delivery for order "{order.orderId}" and starts another bounded attempt window. It does not charge the customer or restore stock. The action will be recorded with your admin identity.</AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                               <AlertDialogCancel data-testid="button-cancel-retry-delivery">Cancel</AlertDialogCancel>
-                              <AlertDialogAction
-                                onClick={(e) => { e.preventDefault(); retryDeliveryMutation.mutate(); }}
-                                disabled={retryDeliveryMutation.isPending}
-                                data-testid="button-confirm-retry-delivery"
-                              >
-                                {retryDeliveryMutation.isPending ? "Starting…" : "Start retry"}
-                              </AlertDialogAction>
+                              <AlertDialogAction onClick={(e) => { e.preventDefault(); retryDeliveryMutation.mutate(); }} disabled={retryDeliveryMutation.isPending} data-testid="button-confirm-retry-delivery">{retryDeliveryMutation.isPending ? "Starting…" : "Start retry"}</AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
                         </AlertDialog>
                       )}
-                      {order.status === "fulfillment_failed" && deliveryStatus === "exhausted" && !canRetryDelivery && (
-                        <span className="mr-2 text-xs text-muted-foreground">Manual retry limit reached</span>
-                      )}
-                      {canRefund && <Button variant="outline" size="sm" className="mr-2 gap-1" onClick={() => { setRefundOrder(order); setRefundReason(""); }} data-testid={`button-refund-credit-${order.id}`}><WalletCards className="h-3.5 w-3.5" />Refund</Button>}
+                      {order.status === "fulfillment_failed" && deliveryStatus === "exhausted" && !canRetryDelivery && <span className="text-xs text-muted-foreground">Manual retry limit reached</span>}
+                      {canRefund && <Button variant="outline" size="sm" className="gap-1" onClick={() => { setRefundOrder(order); setRefundReason(""); }} data-testid={`button-refund-credit-${order.id}`}><WalletCards className="h-3.5 w-3.5" />Refund</Button>}
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-destructive h-7 w-7"
-                            data-testid={`button-delete-order-${order.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                          <Button variant="ghost" size="icon" className="ml-auto h-8 w-8 text-destructive" aria-label="Delete order" title="Delete order" data-testid={`button-delete-order-${order.id}`}>
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
                             <AlertDialogTitle>Delete Order</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              Are you sure you want to delete order "{order.orderId}"? This will permanently remove it from the database and cannot be undone.
-                            </AlertDialogDescription>
+                            <AlertDialogDescription>Are you sure you want to delete order "{order.orderId}"? This will permanently remove it from the database and cannot be undone.</AlertDialogDescription>
                           </AlertDialogHeader>
                           <AlertDialogFooter>
                             <AlertDialogCancel data-testid="button-cancel-delete-order">Cancel</AlertDialogCancel>
-                            <AlertDialogAction
-                              onClick={() => deleteMutation.mutate(order.id)}
-                              disabled={deleteMutation.isPending}
-                              className="bg-destructive text-destructive-foreground"
-                              data-testid="button-confirm-delete-order"
-                            >
-                              {deleteMutation.isPending ? "Deleting..." : "Delete"}
-                            </AlertDialogAction>
+                            <AlertDialogAction onClick={() => deleteMutation.mutate(order.id)} disabled={deleteMutation.isPending} className="bg-destructive text-destructive-foreground" data-testid="button-confirm-delete-order">{deleteMutation.isPending ? "Deleting..." : "Delete"}</AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
-        <AdminPagination page={currentPage} pageSize={pageSize} total={filteredOrders.length} label="orders" onPageChange={setPage} />
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <AdminPagination page={currentPage} pageSize={pageSize} total={filteredOrders.length} label="orders" onPageChange={setPage} />
         </div>
       )}
       <AlertDialog open={!!refundOrder} onOpenChange={(open) => !open && setRefundOrder(null)}>

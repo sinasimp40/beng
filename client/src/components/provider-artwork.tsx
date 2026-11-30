@@ -42,9 +42,7 @@ function familyForModel(model: string): Mark | undefined {
   return found ? marks[found[1]] : undefined;
 }
 
-export function ModelProviderMark({ model, size = "small" }: { model: string; size?: "small" | "large" }) {
-  const mark = familyForModel(model);
-  if (!mark) return null;
+function ModelMarkTile({ mark, size = "small" }: { mark: Mark; size?: "small" | "large" }) {
   return (
     <span
       title={mark.name}
@@ -55,6 +53,25 @@ export function ModelProviderMark({ model, size = "small" }: { model: string; si
       <ArtworkImage key={mark.image ?? mark.name} mark={mark} size={size === "large" ? "large" : "small"} />
     </span>
   );
+}
+
+export function ModelProviderMark({ model, groups = [], size = "small" }: { model: string; groups?: string[]; size?: "small" | "large" }) {
+  // SWE-2 is a shared model alias in the upstream catalog, listed under both
+  // GPT and Claude access packages. Show those supported group marks rather
+  // than guessing that it belongs to either provider.
+  if (/^swe-2$/i.test(model.trim())) {
+    const supportedGroups = new Set(groups.map(group => group.trim().toLowerCase()));
+    const accessMarks = [
+      ...(supportedGroups.has("claude") ? [marks.claude] : []),
+      ...(supportedGroups.has("gpt") ? [marks.gpt] : []),
+    ];
+    if (accessMarks.length) {
+      return <span className="flex shrink-0 items-center gap-1" aria-label="SWE-2 available in Claude and GPT access groups">{accessMarks.map(mark => <ModelMarkTile key={mark.name} mark={mark} size={size} />)}</span>;
+    }
+    return <span title="SWE-2 model" aria-label="SWE-2 model" className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-border bg-muted font-mono text-[9px] font-bold leading-none">SWE<br />2</span>;
+  }
+  const mark = familyForModel(model);
+  return mark ? <ModelMarkTile mark={mark} size={size} /> : null;
 }
 
 export function modelMarks(models: string[], group?: string): Mark[] {
