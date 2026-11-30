@@ -300,6 +300,30 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
                       <span className="text-xs text-muted-foreground">
                         Qty: {order.quantity}
                       </span>
+                      <div className="mt-2 xl:hidden min-w-0">
+                        <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          Sent stock
+                        </div>
+                        {order.sentStock ? (
+                          <div className="flex min-w-0 items-start gap-1.5">
+                            <code className="min-w-0 break-all text-[11px] font-mono leading-4 text-green-400">
+                              {order.sentStock}
+                            </code>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 w-6 shrink-0 p-0"
+                              onClick={() => copyText(order.sentStock!, "Stock")}
+                              aria-label="Copy sent stock"
+                              title="Copy sent stock"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">-</span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="hidden md:table-cell">
                       <span className="text-sm text-muted-foreground truncate max-w-[150px] block">
