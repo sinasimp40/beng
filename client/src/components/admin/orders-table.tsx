@@ -20,7 +20,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { ShoppingCart, Clock, CheckCircle2, XCircle, Loader2, Copy, Search, Filter, RefreshCw, Trash2, WalletCards } from "lucide-react";
+import { ShoppingCart, Clock, CheckCircle2, XCircle, Loader2, Copy, Search, Filter, RefreshCw, Trash2, WalletCards, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
@@ -71,6 +71,7 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
   const [refundReason, setRefundReason] = useState("");
   const [retryOrder, setRetryOrder] = useState<Order | null>(null);
   const [page, setPage] = useState(1);
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const pageSize = 10;
 
   const syncMutation = useMutation({
@@ -191,14 +192,14 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
           <Input
             placeholder="Search orders by ID, product, email, or stock sent..."
             value={searchQuery}
-            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); setExpandedOrderId(null); }}
             className="pl-9"
             data-testid="input-search-orders"
           />
         </div>
         <div className="flex items-center gap-2">
           <Filter className="w-4 h-4 text-muted-foreground" />
-          <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+          <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); setExpandedOrderId(null); }}>
             <SelectTrigger className="w-[140px]" data-testid="select-filter-status">
               <SelectValue placeholder="Filter status" />
             </SelectTrigger>
@@ -255,21 +256,31 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
                 order.deliveryRetryCount < MAX_MANUAL_DELIVERY_RETRIES;
               return (
                 <article key={order.id} className="min-w-0 overflow-hidden rounded-xl border border-card-border bg-card">
-                  <div className="flex flex-col gap-4 p-4 sm:p-5">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <code className="min-w-0 break-all font-mono text-xs font-medium text-primary">{order.orderId}</code>
-                          <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => copyText(order.orderId, "Order ID")} aria-label="Copy order ID" title="Copy order ID">
-                            <Copy className="h-3 w-3" />
-                          </Button>
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">{formatDate(order.createdAt)}</p>
-                      </div>
-                      <Badge className={`${status.color} shrink-0 gap-1 border text-xs`}>{status.icon}{status.label}</Badge>
-                    </div>
+                  <div className="flex items-stretch gap-1 p-3 sm:p-4">
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-start justify-between gap-3 rounded-lg px-1 py-1 text-left outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setExpandedOrderId((current) => current === order.id ? null : order.id)}
+                      aria-expanded={expandedOrderId === order.id}
+                      aria-controls={"order-details-" + order.id}
+                    >
+                      <span className="min-w-0">
+                        <code className="block break-all font-mono text-xs font-medium text-primary">{order.orderId}</code>
+                        <span className="mt-1 block text-xs text-muted-foreground">{formatDate(order.createdAt)}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <Badge className={[status.color, "gap-1 border text-xs"].join(" ")}>{status.icon}{status.label}</Badge>
+                        <ChevronDown className={["h-4 w-4 text-muted-foreground transition-transform", expandedOrderId === order.id ? "rotate-180" : ""].join(" ")} />
+                      </span>
+                    </button>
+                    <Button variant="ghost" size="icon" className="mt-0.5 h-7 w-7 shrink-0" onClick={() => copyText(order.orderId, "Order ID")} aria-label="Copy order ID" title="Copy order ID">
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
 
-                    <div className="grid min-w-0 gap-3 border-t pt-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                  {expandedOrderId === order.id && (
+                    <div id={"order-details-" + order.id} className="flex min-w-0 flex-col gap-4 border-t px-4 pb-4 pt-4 sm:px-5 sm:pb-5">
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                       <div className="min-w-0">
                         <p className="break-words text-sm font-semibold text-foreground">{order.productName || "Unknown Product"}</p>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -347,12 +358,13 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
                         </AlertDialogContent>
                       </AlertDialog>
                     </div>
-                  </div>
+                    </div>
+                  )}
                 </article>
               );
             })}
           </div>
-          <AdminPagination page={currentPage} pageSize={pageSize} total={filteredOrders.length} label="orders" onPageChange={setPage} />
+          <AdminPagination page={currentPage} pageSize={pageSize} total={filteredOrders.length} label="orders" onPageChange={(nextPage) => { setPage(nextPage); setExpandedOrderId(null); }} />
         </div>
       )}
       <AlertDialog open={!!refundOrder} onOpenChange={(open) => !open && setRefundOrder(null)}>

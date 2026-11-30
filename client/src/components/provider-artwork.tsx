@@ -8,6 +8,7 @@ import hy3Image from "../assets/ai-providers/hy3.svg";
 import kimiImage from "../assets/ai-providers/kimi.svg";
 import openaiImage from "../assets/ai-providers/openai.svg";
 import qwenImage from "../assets/ai-providers/qwen.svg";
+import swe2Image from "../assets/ai-providers/swe-2.png";
 import { codexImage, hermesImage, openclawImage, opencodeImage, rooCodeImage, vietcodeImage } from "./provider-artwork-data";
 
 type Mark = { name: string; Icon: LucideIcon; color: string; image?: string };
@@ -16,7 +17,7 @@ const marks: Record<string, Mark> = {
   claude: { name: "Claude", Icon: Bot, color: "#D97757", image: claudeImage }, anthropic: { name: "Anthropic", Icon: Bot, color: "#D97757", image: claudeImage }, "claude-code": { name: "Claude Code", Icon: Bot, color: "#D97757", image: claudeImage },
   codex: { name: "Codex", Icon: Code2, color: "#10A37F", image: codexImage }, chatgpt: { name: "ChatGPT", Icon: Sparkles, color: "#10A37F", image: openaiImage }, gpt: { name: "GPT", Icon: Sparkles, color: "#10A37F", image: openaiImage }, openai: { name: "OpenAI", Icon: Sparkles, color: "#10A37F", image: openaiImage },
   gemini: { name: "Gemini", Icon: Sparkles, color: "#8B7CFF", image: geminiImage }, deepseek: { name: "DeepSeek", Icon: Cpu, color: "#4A91F2", image: deepseekImage }, qwen: { name: "Qwen", Icon: Cpu, color: "#615CED", image: qwenImage }, kimi: { name: "Kimi", Icon: Sparkles, color: "#52A6FF", image: kimiImage },
-  glm: { name: "Zhipu AI GLM", Icon: Sparkles, color: "#3569FF", image: glmImage }, hy3: { name: "HY3", Icon: Sparkles, color: "#1267D6", image: hy3Image },
+  glm: { name: "Zhipu AI GLM", Icon: Sparkles, color: "#3569FF", image: glmImage }, hy3: { name: "HY3", Icon: Sparkles, color: "#1267D6", image: hy3Image }, swe2: { name: "SWE-2", Icon: Cpu, color: "#000000", image: swe2Image },
   telegram: { name: "Telegram", Icon: Bot, color: "#2AABEE" }, cline: { name: "Cline", Icon: Code2, color: "#8FBF3F" }, roo: { name: "Roo Code", Icon: Code2, color: "#E2794A", image: rooCodeImage }, opencode: { name: "OpenCode", Icon: Code2, color: "#F26D4F", image: opencodeImage }, hermes: { name: "Hermes", Icon: Cpu, color: "#E8B44D", image: hermesImage }, vietcode: { name: "VietCode", Icon: Code2, color: "#2FAE78", image: vietcodeImage }, openclaw: { name: "OpenClaw", Icon: Bot, color: "#E66C59", image: openclawImage },
 };
 const setupArtwork: Record<string, { name: string; mark: Mark }> = { vietcode: { name: "VietCode CLI", mark: marks.vietcode }, "claude-code": { name: "Claude Code", mark: marks["claude-code"] }, "claude-desktop": { name: "Claude Desktop", mark: marks["claude-code"] }, codex: { name: "Codex CLI", mark: marks.codex }, "codex-app": { name: "Codex App", mark: marks.codex }, openclaw: { name: "OpenClaw", mark: marks.openclaw }, opencode: { name: "OpenCode", mark: marks.opencode }, hermes: { name: "Hermes Agent", mark: marks.hermes }, "roo-code": { name: "Roo Code", mark: marks.roo } };
@@ -55,21 +56,9 @@ function ModelMarkTile({ mark, size = "small" }: { mark: Mark; size?: "small" | 
   );
 }
 
-export function ModelProviderMark({ model, groups = [], size = "small" }: { model: string; groups?: string[]; size?: "small" | "large" }) {
-  // SWE-2 is a shared model alias in the upstream catalog, listed under both
-  // GPT and Claude access packages. Show those supported group marks rather
-  // than guessing that it belongs to either provider.
-  if (/^swe-2$/i.test(model.trim())) {
-    const supportedGroups = new Set(groups.map(group => group.trim().toLowerCase()));
-    const accessMarks = [
-      ...(supportedGroups.has("claude") ? [marks.claude] : []),
-      ...(supportedGroups.has("gpt") ? [marks.gpt] : []),
-    ];
-    if (accessMarks.length) {
-      return <span className="flex shrink-0 items-center gap-1" aria-label="SWE-2 available in Claude and GPT access groups">{accessMarks.map(mark => <ModelMarkTile key={mark.name} mark={mark} size={size} />)}</span>;
-    }
-    return <span title="SWE-2 model" aria-label="SWE-2 model" className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-border bg-muted font-mono text-[9px] font-bold leading-none">SWE<br />2</span>;
-  }
+export function ModelProviderMark({ model, size = "small" }: { model: string; groups?: string[]; size?: "small" | "large" }) {
+  // Owner-supplied SWE-2 artwork; upstream does not identify a provider logo.
+  if (/^swe-2$/i.test(model.trim())) return <ModelMarkTile mark={marks.swe2} size={size} />;
   const mark = familyForModel(model);
   return mark ? <ModelMarkTile mark={mark} size={size} /> : null;
 }
