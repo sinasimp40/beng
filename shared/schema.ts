@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, integer, real } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, integer, real, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -463,6 +463,59 @@ export const insertEmailTemplateSchema = createInsertSchema(emailTemplates).omit
 export type InsertEmailTemplate = z.infer<typeof insertEmailTemplateSchema>;
 export type EmailTemplate = typeof emailTemplates.$inferSelect;
 
+// Marketing campaigns are kept separate from transactional email templates. Campaigns
+// always begin as drafts and recipients are a durable, deduplicated outbox.
+export const marketingCampaigns = pgTable("marketing_campaigns", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  subject: text("subject").notNull(),
+  htmlContent: text("html_content").notNull(),
+  productIds: text("product_ids").notNull().default("[]"),
+  targetStatuses: text("target_statuses").notNull().default('["completed"]'),
+  recipientCount: integer("recipient_count").notNull().default(0),
+  sentCount: integer("sent_count").notNull().default(0),
+  failedCount: integer("failed_count").notNull().default(0),
+  sendDelaySeconds: integer("send_delay_seconds").notNull().default(60),
+  dailyLimit: integer("daily_limit").notNull().default(100),
+  status: text("status").notNull().default("draft"),
+  consentAcknowledged: integer("consent_acknowledged").notNull().default(0),
+  createdBy: varchar("created_by"),
+  createdByEmail: text("created_by_email"),
+  startedAt: text("started_at"),
+  completedAt: text("completed_at"),
+  nextSendAt: text("next_send_at"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull().default(sql`now()`),
+  updatedAt: text("updated_at").notNull().default(sql`now()`),
+});
+
+export const marketingRecipients = pgTable("marketing_recipients", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  campaignId: varchar("campaign_id").notNull().references(() => marketingCampaigns.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  source: text("source").notNull().default("order"),
+  matchedStatuses: text("matched_statuses").notNull().default("[]"),
+  status: text("status").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  sentAt: text("sent_at"),
+  nextAttemptAt: text("next_attempt_at"),
+  claimedAt: text("claimed_at"),
+  leaseId: text("lease_id"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull().default(sql`now()`),
+}, table => ({
+  campaignEmailUnique: uniqueIndex("marketing_recipients_campaign_email_unique").on(table.campaignId, table.email),
+}));
+
+export const marketingUnsubscribes = pgTable("marketing_unsubscribes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  email: text("email").notNull().unique(),
+  unsubscribedAt: text("unsubscribed_at").notNull().default(sql`now()`),
+});
+
+export type MarketingCampaign = typeof marketingCampaigns.$inferSelect;
+export type MarketingRecipient = typeof marketingRecipients.$inferSelect;
+export type MarketingUnsubscribe = typeof marketingUnsubscribes.$inferSelect;
 // Trackable referral links. Visits record only the link and timestamp — no IP address or device fingerprint is stored.
 export const referralLinks = pgTable("referral_links", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

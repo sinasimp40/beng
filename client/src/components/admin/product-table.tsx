@@ -36,6 +36,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { AdminPagination } from "@/components/admin/admin-pagination";
+import { naturalProductNameCompare } from "@shared/product-sort";
 
 interface ProductTableProps {
   products: ProductWithVariants[];
@@ -43,33 +44,6 @@ interface ProductTableProps {
   onDelete: (productId: string) => void;
   onDuplicate: (product: Product) => void;
   isDeleting?: boolean;
-}
-
-// Split text into numeric and non-numeric tokens so names such as "50M Token
-// 2D" sort before "100M Token 1D" instead of being grouped at the end or
-// ordered differently by each browser's locale implementation.
-function naturalProductNameCompare(left: string, right: string): number {
-  const tokenize = (value: string) => value.trim().toLocaleLowerCase().match(/\d+(?:\.\d+)?|\D+/g) || [];
-  const a = tokenize(left);
-  const b = tokenize(right);
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const aToken = a[index];
-    const bToken = b[index];
-    if (aToken === undefined) return -1;
-    if (bToken === undefined) return 1;
-    const aNumber = /^\d/.test(aToken);
-    const bNumber = /^\d/.test(bToken);
-    if (aNumber && bNumber) {
-      const difference = Number(aToken) - Number(bToken);
-      if (difference) return difference;
-      continue;
-    }
-    if (aNumber !== bNumber) return aNumber ? -1 : 1;
-    const difference = aToken.localeCompare(bToken, undefined, { sensitivity: "base" });
-    if (difference) return difference;
-  }
-  return left.localeCompare(right, undefined, { sensitivity: "base" });
 }
 
 function ProductTableSkeleton() {

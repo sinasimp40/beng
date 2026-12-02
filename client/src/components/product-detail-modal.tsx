@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { CountryFlags } from "@/components/country-flag";
 import { Package, Minus, Plus, ShoppingCart, X, Sparkles, Check } from "lucide-react";
 import { renderBBCode } from "@/lib/bbcode";
+import { naturalProductCompare } from "@shared/product-sort";
 
 interface ProductDetailModalProps {
   product: ProductWithVariants | null;
@@ -37,10 +38,7 @@ export function ProductDetailModal({
     const options = hasVariants ? [product, ...product.variants!] : [product];
     // Natural numeric ordering keeps plans intuitive: 10M, 50M, 500M,
     // rather than putting a text value such as 50M after 500M.
-    return [...options].sort((a, b) => a.name.localeCompare(b.name, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    }));
+    return [...options].sort(naturalProductCompare);
   }, [product, hasVariants]);
 
   const activeProduct = useMemo(() => {

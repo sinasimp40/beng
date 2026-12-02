@@ -16,6 +16,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useProductUpdates } from "@/hooks/use-product-updates";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { naturalProductCompare } from "@shared/product-sort";
 
 export type SortOption = "default" | "price-low" | "price-high" | "name-az" | "name-za";
 
@@ -70,8 +71,8 @@ export default function Home() {
       if (hotDiff !== 0) return hotDiff;
       if (sortBy === "price-low") return a.price - b.price;
       if (sortBy === "price-high") return b.price - a.price;
-      if (sortBy === "name-az") return a.name.localeCompare(b.name);
-      if (sortBy === "name-za") return b.name.localeCompare(a.name);
+      if (sortBy === "name-az") return naturalProductCompare(a, b);
+      if (sortBy === "name-za") return naturalProductCompare(b, a);
       return 0;
     });
 

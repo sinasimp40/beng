@@ -4,9 +4,9 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createHash, randomBytes } from "node:crypto";
 import { InsufficientStockError, storage } from "./storage";
 import { db } from "./db";
-import { insertProductSchema, insertOrderSchema, insertEmailTemplateSchema, registerUserSchema, loginUserSchema, changePasswordSchema, adminUpdateUserSchema, type SafeUser, type BackupProgress, databaseBackupSettingsSchema, type CreditTransaction, referralLinks, referralVisits } from "@shared/schema";
+import { insertProductSchema, insertOrderSchema, insertEmailTemplateSchema, registerUserSchema, loginUserSchema, changePasswordSchema, adminUpdateUserSchema, type SafeUser, type BackupProgress, databaseBackupSettingsSchema, type CreditTransaction, referralLinks, referralVisits, marketingCampaigns, marketingRecipients, marketingUnsubscribes, products, orders, users } from "@shared/schema";
 import { z } from "zod";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql, inArray } from "drizzle-orm";
 import { nowPaymentsService } from "./nowpayments";
 import { PAYMENT_CURRENCIES } from "@shared/payment-currencies";
 import { emailService } from "./email";
@@ -17,9 +17,12 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
+import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
+import { naturalProductCompare } from "@shared/product-sort";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
+import { emailFromUnsubscribeToken, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, renderMarketingEmail } from "./services/marketingService";
 
 const usageCookieNames = new Set<string>();
 
@@ -91,6 +94,13 @@ function forwardedUsageCookie(cookieHeader?: string): string | undefined {
   if (!cookieHeader) return undefined;
   const allowed = cookieHeader.split(";").map(part => part.trim()).filter(part => usageCookieNames.has(part.slice(0, part.indexOf("="))));
   return allowed.length ? allowed.join("; ") : undefined;
+}
+
+async function getCombinedAccessGatewayStatus() {
+  const [primary, secondary] = await Promise.all([getAccessGatewayStatus(), getMiraiSubGatewayStatus()]);
+  if (primary.status === "down" || secondary.status === "down") return { status: "degraded", message: "One AI access gateway is unavailable", configured: true };
+  if (primary.status === "degraded" || secondary.status === "degraded") return { status: "degraded", message: "AI access gateways are reachable with limits", configured: true };
+  return { status: "operational", message: "AI access gateways are reachable", configured: true };
 }
 
 async function getAccessGatewayStatus() {
@@ -321,6 +331,37 @@ const checkoutItemsSchema = z.array(z.object({
   productId: z.string().min(1).max(200),
   quantity: z.coerce.number().int().min(1).max(100),
 })).min(1).max(50);
+
+const marketingCampaignInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  subject: z.string().trim().min(1).max(200),
+  htmlContent: z.string().trim().min(1).max(100_000),
+  productIds: z.array(z.string().min(1).max(200)).min(1).max(50),
+  targetStatuses: z.array(z.enum(MARKETING_STATUSES)).min(1).max(MARKETING_STATUSES.length),
+  sendDelaySeconds: z.number().int().min(30).max(3600),
+  dailyLimit: z.number().int().min(1).max(500),
+  consentAcknowledged: z.boolean(),
+});
+
+function sanitizeMarketingHtml(html: string): string {
+  return html
+    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*\/?>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(href|src)\s*=\s*(['"])\s*javascript:[\s\S]*?\2/gi, "$1=\"#\"");
+}
+
+async function ensureMarketingOrigin(req: Request): Promise<string | null> {
+  const existing = await marketingOrigin();
+  if (existing) return existing;
+  const host = req.get("host")?.trim();
+  const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (!host || !/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)) return null;
+  const origin = `${forwardedProto === "https" || req.secure ? "https" : "http"}://${host}`;
+  if (!origin.startsWith("https://")) return null;
+  await storage.setSetting("marketing_public_origin", origin);
+  return origin;
+}
 
 // Delivery state is owned by the lease-aware fulfillment methods. Keeping
 // these fields out of the generic admin patch route prevents a manual edit
@@ -649,6 +690,7 @@ async function applyOrderGatewayStatus(order: Order, gatewayStatus: string): Pro
 // Background polling interval for pending orders (auto-update from NOWPayments)
 let orderPollingInterval: NodeJS.Timeout | null = null;
 let miraiSyncInterval: NodeJS.Timeout | null = null;
+let marketingCampaignInterval: NodeJS.Timeout | null = null;
 
 async function pollPendingOrders() {
   try {
@@ -866,7 +908,12 @@ function startOrderPolling() {
     }
   }, 5 * 60 * 1000);
   miraiSyncInterval.unref();
-  console.log("Started automatic order polling and Mirai catalog refresh");
+  if (marketingCampaignInterval) clearInterval(marketingCampaignInterval);
+  marketingCampaignInterval = setInterval(() => {
+    void processMarketingCampaigns().catch(error => console.error("Marketing campaign processing failed:", error));
+  }, 15_000);
+  marketingCampaignInterval.unref();
+  console.log("Started automatic order polling, Mirai catalog refresh, and marketing delivery worker");
 }
 
 export function stopOrderPolling() {
@@ -877,6 +924,10 @@ export function stopOrderPolling() {
   if (miraiSyncInterval) {
     clearInterval(miraiSyncInterval);
     miraiSyncInterval = null;
+  }
+  if (marketingCampaignInterval) {
+    clearInterval(marketingCampaignInterval);
+    marketingCampaignInterval = null;
   }
 }
 
@@ -1485,9 +1536,9 @@ export async function registerRoutes(
       );
 
       const productsWithVariants = products.map(p => {
-        const variants = products.filter(v => v.parentId === p.id);
+        const variants = products.filter(v => v.parentId === p.id).sort(naturalProductCompare);
         return { ...p, variants: variants.length > 0 ? variants : undefined };
-      });
+      }).sort(naturalProductCompare);
 
       if (isAdmin) {
         res.json(productsWithVariants);
@@ -2434,99 +2485,118 @@ export async function registerRoutes(
     }
   });
 
+  // MS codes use a separate customer-access service. The storefront identifies
+  // the code server-side and never sends reseller credentials to either service.
+  app.get("/api/access/sub/catalog", async (_req, res) => {
+    try { res.json(await getMiraiSubCatalog()); }
+    catch { res.status(503).json({ error: "Additional access catalog is temporarily unavailable" }); }
+  });
+
   app.post("/api/access/redeem", async (req, res) => {
     try {
       const code = z.string().trim().min(6).max(200).parse(req.body.code);
+      if (isMiraiSubCode(code)) {
+        const result = await redeemMiraiSubCode(code);
+        try { await addMiraiActivity(req, "redeem_new", code, result.api_key); } catch { console.error("Redeem succeeded; activity log could not be updated."); }
+        return res.json(result);
+      }
       const result = await redeemAccessCode(code);
       try { await addMiraiActivity(req, "redeem_new", code, result.api_key); } catch { console.error("Redeem succeeded; activity log could not be updated."); }
-      res.json(result);
+      res.json({ ...result, provider: "primary" });
     } catch (error) {
-      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter a valid access code" : "This access code could not be redeemed" });
+      res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid access code" : "This access code could not be redeemed" });
     }
   });
 
   app.post("/api/access/preview", async (req, res) => {
     try {
       const code = z.string().trim().min(6).max(200).parse(req.body.code);
-      res.json(await previewAccessCode(code));
+      if (isMiraiSubCode(code)) {
+        const result = await previewMiraiSubCode(code);
+        const { source: _source, ...safeResult } = result;
+        return res.json({ ...safeResult, package_name: safeResult.usd !== undefined ? `$${safeResult.usd} ${String(safeResult.family || "").toUpperCase()} access` : "Access package", provider: "sub" });
+      }
+      res.json({ ...(await previewAccessCode(code)), provider: "primary" });
     } catch (error) {
-      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter a valid access code" : "This access code could not be checked" });
+      res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid access code" : "This access code could not be checked" });
     }
   });
 
   app.post("/api/access/renew", async (req, res) => {
     try {
       const input = z.object({ code: z.string().trim().min(6).max(200), apiKey: z.string().trim().min(6).max(300) }).parse(req.body);
+      if (isMiraiSubCode(input.code)) {
+        const result = await redeemMiraiSubCode(input.code, input.apiKey);
+        try { await addMiraiActivity(req, "redeem_renew", input.code, input.apiKey); } catch { console.error("Renewal succeeded; activity log could not be updated."); }
+        return res.json(result);
+      }
       const result = await renewAccessCode(input.code, input.apiKey);
       try { await addMiraiActivity(req, "redeem_renew", input.code, input.apiKey); } catch { console.error("Renewal succeeded; activity log could not be updated."); }
-      res.json(result);
+      res.json({ ...result, provider: "primary" });
     } catch (error) {
-      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter both the access code and API key" : "This access key could not be renewed" });
+      res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter both the access code and API key" : "This access key could not be renewed" });
     }
   });
 
   app.post("/api/access/history", async (req, res) => {
     try {
-      const input = z.object({ page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub"]).optional(), page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
+      if (input.provider === "sub") {
+        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
+        const data = await getMiraiSubHistory(input.apiKey);
+        return res.json({ items: (data.items || []).map(normalizeCreditHistory), total_pages: 1 });
+      }
       const cookie = forwardedUsageCookie(req.headers.cookie);
-      const upstream = await proxyPublicApi("/usage/history", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) },
-        body: JSON.stringify({ page: input.page || 1, page_size: input.pageSize || 50 }),
-      });
+      const upstream = await proxyPublicApi("/usage/history", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify({ page: input.page || 1, page_size: input.pageSize || 50 }) });
       forwardUsageSessionCookie(upstream, res);
-      const text = await upstream.text();
-      const body = JSON.parse(text || "{}");
+      const text = await upstream.text(); const body = JSON.parse(text || "{}");
       if (!upstream.ok || body.success === false) return res.status(upstream.status).json({ error: body.message || "Request history is unavailable" });
       res.json(body.data ?? body);
-    } catch {
-      res.status(502).json({ error: "Request history is temporarily unavailable" });
-    }
+    } catch { res.status(502).json({ error: "Request history is temporarily unavailable" }); }
   });
 
   app.post("/api/access/refresh", async (req, res) => {
     try {
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub"]).optional() }).parse(req.body || {});
+      if (input.provider === "sub") {
+        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
+        const result = await checkMiraiSubKey(input.apiKey);
+        const { source: _source, ...safeResult } = result;
+        return res.json({ ...safeResult, provider: "sub" });
+      }
       const cookie = forwardedUsageCookie(req.headers.cookie);
-      const upstream = await proxyPublicApi("/usage/refresh", {
-        method: "POST",
-        headers: { Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) },
-      });
+      const upstream = await proxyPublicApi("/usage/refresh", { method: "POST", headers: { Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) } });
       forwardUsageSessionCookie(upstream, res);
-      const text = await upstream.text();
-      const body = JSON.parse(text || "{}");
+      const text = await upstream.text(); const body = JSON.parse(text || "{}");
       if (!upstream.ok || body.success === false) return res.status(upstream.status).json({ error: body.message || "API key status is unavailable" });
-      res.json(body.data ?? body);
-    } catch {
-      res.status(502).json({ error: "API key status is temporarily unavailable" });
-    }
+      res.json({ ...(body.data ?? body), provider: "primary" });
+    } catch { res.status(502).json({ error: "API key status is temporarily unavailable" }); }
   });
 
   app.post("/api/access/check", async (req, res) => {
     try {
-      const apiKey = z.string().trim().min(6).max(300).parse(req.body.apiKey);
-      const upstream = await proxyPublicApi("/usage/check", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Origin: "https://miraiapi.com",
-          ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}),
-        },
-        body: JSON.stringify({ api_key: apiKey }),
-        redirect: "manual",
-      });
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub"]).optional() }).parse(req.body);
+      if (input.provider === "sub") {
+        const result = await checkMiraiSubKey(input.apiKey);
+        const { source: _source, ...safeResult } = result;
+        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+        return res.json({ ...safeResult, provider: "sub" });
+      }
+      const upstream = await proxyPublicApi("/usage/check", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://miraiapi.com", ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}) }, body: JSON.stringify({ api_key: input.apiKey }), redirect: "manual" });
       forwardUsageSessionCookie(upstream, res);
-      const text = await upstream.text();
-      const body = JSON.parse(text || "{}");
-      if (!upstream.ok || body.success === false) return res.status(upstream.status).json({ error: body.message || "The API key could not be checked" });
-      try { await addMiraiActivity(req, "check", apiKey, apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-      res.json(body.data ?? body);
-    } catch (error) {
-      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" });
-    }
+      const text = await upstream.text(); const body = JSON.parse(text || "{}");
+      if (upstream.ok && body.success !== false) {
+        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+        return res.json({ ...(body.data ?? body), provider: "primary" });
+      }
+      const result = await checkMiraiSubKey(input.apiKey);
+      const { source: _source, ...safeResult } = result;
+      try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+      res.json({ ...safeResult, provider: "sub" });
+    } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 
-  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi) => {
+  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi, fallbackUpstream?: typeof forwardAccessApi) => {
     const controller = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -2535,15 +2605,25 @@ export async function registerRoutes(
       const upstreamPath = req.originalUrl.replace(routePrefix, "") || "/";
       const headers: Record<string, string> = {};
       if (typeof req.headers.authorization === "string") headers.Authorization = req.headers.authorization;
+      if (typeof req.headers["x-api-key"] === "string") headers["x-api-key"] = req.headers["x-api-key"];
+      if (typeof req.headers["x-goog-api-key"] === "string") headers["x-goog-api-key"] = req.headers["x-goog-api-key"];
+      // Anthropic-compatible clients require their protocol headers. Forward
+      // only compatibility headers; Host and hop-by-hop headers stay local.
+      if (typeof req.headers["anthropic-version"] === "string") headers["anthropic-version"] = req.headers["anthropic-version"];
+      if (typeof req.headers["anthropic-beta"] === "string") headers["anthropic-beta"] = req.headers["anthropic-beta"];
+      if (typeof req.headers.accept === "string") headers.Accept = req.headers.accept;
       if (typeof req.headers["content-type"] === "string") headers["Content-Type"] = req.headers["content-type"];
       const hasBody = !["GET", "HEAD"].includes(req.method) && req.body !== undefined;
-      const upstream = await upstreamRequest(upstreamPath, {
-        method: req.method,
-        headers,
-        body: hasBody ? JSON.stringify(req.body) : undefined,
-        signal: controller.signal,
-      });
-      for (const header of ["content-type", "cache-control", "retry-after"]) {
+      const requestInit = { method: req.method, headers, body: hasBody ? JSON.stringify(req.body) : undefined, signal: controller.signal };
+      let upstream = await upstreamRequest(upstreamPath, requestInit);
+      // Both services issue sk- keys. A key is routed to the primary gateway
+      // first, then retried against the additional gateway only after an auth
+      // rejection. This keeps one BuyBit base URL without cross-provider use.
+      if (fallbackUpstream && (upstream.status === 401 || upstream.status === 403)) {
+        try { await upstream.body?.cancel(); } catch {}
+        upstream = await fallbackUpstream(upstreamPath, requestInit);
+      }
+      for (const header of ["content-type", "cache-control", "retry-after", "x-request-id", "request-id", "openai-processing-ms"]) {
         const value = upstream.headers.get(header);
         if (value) res.setHeader(header, value);
       }
@@ -2568,11 +2648,14 @@ export async function registerRoutes(
 
   // Public, BuyBit-branded OpenAI-compatible gateway. Keep the legacy path
   // for existing customers that previously copied its configuration.
-  app.all("/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/v1/));
+  app.all("/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/v1/, forwardAccessApi, forwardMiraiSubApi));
   // Claude-compatible clients append /v1/messages to this base URL. Stripping
   // /anthropic preserves that path for the same authenticated upstream.
-  app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi));
+  app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi, forwardMiraiSubAnthropicApi));
   app.all("/api/access/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/api\/access\/v1/));
+  // Compatibility aliases for any early configuration copied during rollout.
+  app.all("/sub/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/sub\/v1/, forwardMiraiSubApi));
+  app.all("/sub/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/sub\/anthropic/, forwardMiraiSubAnthropicApi));
 
   app.get("/api/access/install/:app", async (req, res) => {
     const appName = req.params.app.toLowerCase();
@@ -2784,7 +2867,7 @@ export async function registerRoutes(
 
       statuses.server = { status: "operational", message: "Server is running" };
 
-      statuses.aiGateway = await getAccessGatewayStatus();
+      statuses.aiGateway = await getCombinedAccessGatewayStatus();
 
       try {
         if (nowPaymentsService.isConfigured()) {
@@ -3537,6 +3620,204 @@ export async function registerRoutes(
     }
   });
 
+  // BuyBit product-update campaigns. A campaign is always drafted first,
+  // recipients are explicitly prepared, and delivery happens in the durable
+  // background worker above rather than inside this request.
+  app.get("/api/admin/marketing/campaigns", requireAdmin, async (_req, res) => {
+    try {
+      const campaigns = await db.select().from(marketingCampaigns).orderBy(desc(marketingCampaigns.updatedAt));
+      res.json(campaigns);
+    } catch (error) {
+      console.error("Error fetching marketing campaigns:", error);
+      res.status(500).json({ error: "Failed to fetch marketing campaigns" });
+    }
+  });
+
+  app.get("/api/admin/marketing/campaigns/:id", requireAdmin, async (req, res) => {
+    try {
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      res.json(campaign);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch campaign" });
+    }
+  });
+
+  app.get("/api/admin/marketing/campaigns/:id/recipients", requireAdmin, async (req, res) => {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+      const offset = (page - 1) * limit;
+      const [rows, count] = await Promise.all([
+        db.select().from(marketingRecipients).where(eq(marketingRecipients.campaignId, req.params.id)).orderBy(asc(marketingRecipients.createdAt)).limit(limit).offset(offset),
+        db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(eq(marketingRecipients.campaignId, req.params.id)),
+      ]);
+      res.json({ rows, total: Number(count[0]?.count || 0), page, limit });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch campaign recipients" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns", requireAdmin, async (req, res) => {
+    try {
+      const input = marketingCampaignInputSchema.parse({
+        ...req.body,
+        htmlContent: sanitizeMarketingHtml(String(req.body?.htmlContent || "")),
+      });
+      const productIds = [...new Set(input.productIds)];
+      const selected = await db.select().from(products).where(inArray(products.id, productIds));
+      if (selected.length !== productIds.length) return res.status(400).json({ error: "One or more selected products no longer exist" });
+      if (selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) {
+        return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+      }
+      const auth = getRequestSession(req);
+      const [campaign] = await db.insert(marketingCampaigns).values({
+        name: input.name,
+        subject: input.subject,
+        htmlContent: input.htmlContent,
+        productIds: JSON.stringify(productIds),
+        targetStatuses: JSON.stringify(input.targetStatuses),
+        sendDelaySeconds: input.sendDelaySeconds,
+        dailyLimit: input.dailyLimit,
+        consentAcknowledged: input.consentAcknowledged ? 1 : 0,
+        createdBy: auth?.session.userId,
+        createdByEmail: auth?.session.email,
+        status: "draft",
+      }).returning();
+      res.status(201).json(campaign);
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors[0]?.message || "Invalid campaign" });
+      console.error("Error creating marketing campaign:", error);
+      res.status(500).json({ error: "Failed to create marketing campaign" });
+    }
+  });
+
+  app.patch("/api/admin/marketing/campaigns/:id", requireAdmin, async (req, res) => {
+    try {
+      const [existing] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!existing) return res.status(404).json({ error: "Campaign not found" });
+      if (existing.status !== "draft") return res.status(409).json({ error: "Only drafts can be edited. Create a new campaign instead of changing a prepared or paused recipient list." });
+      const input = marketingCampaignInputSchema.partial().parse({
+        ...req.body,
+        ...(req.body?.htmlContent !== undefined ? { htmlContent: sanitizeMarketingHtml(String(req.body.htmlContent)) } : {}),
+      });
+      const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+      for (const key of ["name", "subject", "htmlContent", "sendDelaySeconds", "dailyLimit"] as const) {
+        if (input[key] !== undefined) updates[key] = input[key];
+      }
+      if (input.productIds) {
+        const productIds = [...new Set(input.productIds)];
+        const selected = await db.select().from(products).where(inArray(products.id, productIds));
+        if (selected.length !== productIds.length || selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+        updates.productIds = JSON.stringify(productIds);
+      }
+      if (input.targetStatuses) updates.targetStatuses = JSON.stringify(input.targetStatuses);
+      if (input.consentAcknowledged !== undefined) updates.consentAcknowledged = input.consentAcknowledged ? 1 : 0;
+      const [updated] = await db.update(marketingCampaigns).set(updates as any).where(eq(marketingCampaigns.id, req.params.id)).returning();
+      res.json(updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors[0]?.message || "Invalid campaign" });
+      res.status(500).json({ error: "Failed to update marketing campaign" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/prepare-recipients", requireAdmin, async (req, res) => {
+    try {
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      if (!["draft", "prepared", "paused"].includes(campaign.status)) return res.status(409).json({ error: "Pause the campaign before rebuilding recipients" });
+      const count = await prepareMarketingRecipients(campaign);
+      const [updated] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campaign.id));
+      res.json({ campaign: updated, recipientCount: count });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Could not prepare recipients" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/preview", requireAdmin, async (req, res) => {
+    try {
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN or use the campaign from your HTTPS domain before previewing" });
+      const rendered = await renderMarketingEmail(campaign, "customer@example.com");
+      res.json(rendered);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Could not render campaign preview" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/test", requireAdmin, async (req, res) => {
+    try {
+      if (!emailService.isConfigured()) return res.status(400).json({ error: "SMTP is not configured" });
+      const auth = getRequestSession(req);
+      if (!auth?.session.email) return res.status(401).json({ error: "Admin session email is unavailable" });
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN or use the campaign from your HTTPS domain before testing" });
+      const rendered = await renderMarketingEmail(campaign, auth.session.email);
+      const result = await emailService.sendEmail({ to: auth.session.email, subject: `[TEST] ${rendered.subject}`, html: rendered.html, messageId: `<marketing-test-${campaign.id}-${Date.now()}@buybit.local>` });
+      if (!result.success) return res.status(400).json({ error: result.error || "Test email failed" });
+      res.json({ success: true, sentTo: auth.session.email });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Could not send test email" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/start", requireAdmin, async (req, res) => {
+    try {
+      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN to an HTTPS public site before sending" });
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      if (campaign.status !== "prepared") return res.status(409).json({ error: "Prepare the recipient list before starting" });
+      if (campaign.consentAcknowledged !== 1) return res.status(400).json({ error: "Confirm recipient permission before starting" });
+      if (!campaign.recipientCount) return res.status(400).json({ error: "There are no eligible recipients" });
+      const [started] = await db.update(marketingCampaigns).set({ status: "sending", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastError: null }).where(and(eq(marketingCampaigns.id, campaign.id), eq(marketingCampaigns.status, "prepared"))).returning();
+      if (!started) return res.status(409).json({ error: "Campaign changed; refresh and try again" });
+      res.json(started);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Could not start campaign" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/pause", requireAdmin, async (req, res) => {
+    const [updated] = await db.update(marketingCampaigns).set({ status: "paused", updatedAt: new Date().toISOString() }).where(and(eq(marketingCampaigns.id, req.params.id), inArray(marketingCampaigns.status, ["prepared", "sending"]))).returning();
+    if (!updated) return res.status(409).json({ error: "Campaign is not currently pausable" });
+    res.json(updated);
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/resume", requireAdmin, async (req, res) => {
+    try {
+      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN to an HTTPS public site before resuming" });
+      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign || campaign.status !== "paused") return res.status(409).json({ error: "Only paused campaigns can resume" });
+      if (campaign.consentAcknowledged !== 1) return res.status(400).json({ error: "Confirm recipient permission before resuming" });
+      const [pending] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(and(
+        eq(marketingRecipients.campaignId, campaign.id),
+        eq(marketingRecipients.status, "pending"),
+      ));
+      if (!Number(pending?.count || 0)) return res.status(400).json({ error: "There are no pending recipients to resume" });
+      const [updated] = await db.update(marketingCampaigns).set({ status: "sending", updatedAt: new Date().toISOString(), lastError: null }).where(and(eq(marketingCampaigns.id, campaign.id), eq(marketingCampaigns.status, "paused"))).returning();
+      if (!updated) return res.status(409).json({ error: "Campaign changed; refresh and try again" });
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Could not resume campaign" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/cancel", requireAdmin, async (req, res) => {
+    const [updated] = await db.update(marketingCampaigns).set({ status: "cancelled", updatedAt: new Date().toISOString() }).where(and(eq(marketingCampaigns.id, req.params.id), inArray(marketingCampaigns.status, ["draft", "prepared", "paused", "sending"]))).returning();
+    if (!updated) return res.status(409).json({ error: "Campaign is already finished" });
+    res.json(updated);
+  });
+
+  app.get("/api/marketing/unsubscribe", async (req, res) => {
+    const email = typeof req.query.token === "string" ? await emailFromUnsubscribeToken(req.query.token) : null;
+    if (!email) return res.status(400).type("html").send("<!doctype html><title>BuyBit</title><p>This unsubscribe link is invalid or expired.</p>");
+    await db.insert(marketingUnsubscribes).values({ email }).onConflictDoNothing();
+    await db.update(marketingRecipients).set({ status: "cancelled", leaseId: null, claimedAt: null }).where(and(eq(marketingRecipients.email, email), inArray(marketingRecipients.status, ["pending", "sending"])));
+    res.type("html").send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribed | BuyBit</title><body style="font-family:system-ui;background:#f8fafc;color:#0f172a;padding:48px 20px;text-align:center"><h1>You are unsubscribed</h1><p>BuyBit will no longer send you product updates.</p></body>`);
+  });
+
   const updateSubscribers = new Set<WebSocket>();
   let updateLock = false;
 
@@ -4008,7 +4289,7 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      statuses.aiGateway = await getAccessGatewayStatus();
+      statuses.aiGateway = await getCombinedAccessGatewayStatus();
       try {
         if (nowPaymentsService.isConfigured()) {
           const apiStatus = await nowPaymentsService.getApiStatus();
@@ -4062,7 +4343,7 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      statuses.aiGateway = await getAccessGatewayStatus();
+      statuses.aiGateway = await getCombinedAccessGatewayStatus();
       
       try {
         if (nowPaymentsService.isConfigured()) {

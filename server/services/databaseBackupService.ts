@@ -1,5 +1,5 @@
 import { db, pool } from "../db";
-import { users, products, orders, orderItems, creditTopups, creditTransactions, creditTelegramEvents, emailTemplates, settings, passwordResetTokens, reviews, referralLinks, referralVisits, referralDailyReports } from "@shared/schema";
+import { users, products, orders, orderItems, creditTopups, creditTransactions, creditTelegramEvents, emailTemplates, settings, passwordResetTokens, reviews, referralLinks, referralVisits, referralDailyReports, marketingCampaigns, marketingRecipients, marketingUnsubscribes } from "@shared/schema";
 import type { BackupProgress, DatabaseExport } from "@shared/schema";
 import { WebSocket } from "ws";
 import crypto from "crypto";
@@ -14,6 +14,9 @@ const TABLES = [
   { name: 'creditTransactions', table: creditTransactions },
   { name: 'creditTelegramEvents', table: creditTelegramEvents },
   { name: 'emailTemplates', table: emailTemplates },
+  { name: 'marketingCampaigns', table: marketingCampaigns },
+  { name: 'marketingRecipients', table: marketingRecipients },
+  { name: 'marketingUnsubscribes', table: marketingUnsubscribes },
   { name: 'settings', table: settings },
   { name: 'passwordResetTokens', table: passwordResetTokens },
   { name: 'reviews', table: reviews },
@@ -405,13 +408,20 @@ export async function importDatabase(
   }
 
   let totalRowsToImport = 0;
-  for (const tableName of Object.keys(importData.tables)) {
+  // Referenced marketing tables must be restored first when an older backup
+  // happens to list recipients before campaigns.
+  const importTableOrder = [
+    ...["marketingCampaigns", "marketingRecipients", "marketingUnsubscribes"].filter(name => importData.tables[name]),
+    ...Object.keys(importData.tables).filter(name => !["marketingCampaigns", "marketingRecipients", "marketingUnsubscribes"].includes(name)),
+  ];
+
+  for (const tableName of importTableOrder) {
     totalRowsToImport += importData.tables[tableName].data.length;
   }
 
   let processedRows = 0;
 
-  for (const tableName of Object.keys(importData.tables)) {
+  for (const tableName of importTableOrder) {
     const tableData = importData.tables[tableName];
     const tableConfig = TABLES.find(t => t.name === tableName);
     
@@ -592,6 +602,41 @@ export async function importDatabase(
             } else {
               await db.insert(emailTemplates).values(templateRow);
             }
+          } else if (tableName === 'marketingCampaigns') {
+            // Never resume a campaign just because a backup was restored.
+            // An administrator must explicitly review and resume it.
+            const campaignRow = row as any;
+            const safeStatus = ['sending', 'prepared'].includes(campaignRow.status) ? 'paused' : campaignRow.status || 'draft';
+            const existing = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campaignRow.id));
+            const values = { ...campaignRow, status: safeStatus, updatedAt: new Date().toISOString() };
+            if (existing.length) {
+              await db.update(marketingCampaigns).set(values).where(eq(marketingCampaigns.id, campaignRow.id));
+            } else {
+              await db.insert(marketingCampaigns).values(values);
+            }
+          } else if (tableName === 'marketingRecipients') {
+            // Recipient rows are a delivery audit. A restore must never turn a
+            // known delivery result back into pending, and an interrupted SMTP
+            // attempt is failed rather than retried because its outcome is unknown.
+            const recipientRow = row as any;
+            if (recipientRow.status === 'sending') {
+              recipientRow.status = 'failed';
+              recipientRow.leaseId = null;
+              recipientRow.claimedAt = null;
+              recipientRow.lastError = 'Delivery outcome was uncertain when this backup was restored; it was not retried automatically.';
+            }
+            const existing = await db.select().from(marketingRecipients).where(eq(marketingRecipients.id, recipientRow.id));
+            const terminal = new Set(['sent', 'failed', 'cancelled']);
+            if (existing.length) {
+              if (!terminal.has(existing[0].status)) {
+                const { id: _recipientId, campaignId: _campaignId, ...recipientUpdates } = recipientRow;
+                await db.update(marketingRecipients).set(recipientUpdates).where(eq(marketingRecipients.id, recipientRow.id));
+              }
+            } else {
+              await db.insert(marketingRecipients).values(recipientRow);
+            }
+          } else if (tableName === 'marketingUnsubscribes') {
+            await db.insert(marketingUnsubscribes).values(row as any).onConflictDoNothing();
           } else if (tableName === 'passwordResetTokens') {
             // Password reset tokens - just insert, skip on conflict (ephemeral data)
             await db.insert(passwordResetTokens).values(row as any).onConflictDoNothing();
