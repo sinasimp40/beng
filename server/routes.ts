@@ -17,6 +17,7 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
+import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
@@ -2576,29 +2577,25 @@ export async function registerRoutes(
   app.post("/api/access/check", async (req, res) => {
     try {
       const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub"]).optional() }).parse(req.body);
-      if (input.provider === "sub") {
-        const result = await checkMiraiSubKey(input.apiKey);
-        const { source: _source, ...safeResult } = result;
-        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-        return res.json({ ...safeResult, provider: "sub" });
-      }
-      const upstream = await proxyPublicApi("/usage/check", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://miraiapi.com", ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}) }, body: JSON.stringify({ api_key: input.apiKey }), redirect: "manual" });
-      forwardUsageSessionCookie(upstream, res);
-      const text = await upstream.text(); const body = JSON.parse(text || "{}");
-      if (upstream.ok && body.success !== false) {
-        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-        return res.json({ ...(body.data ?? body), provider: "primary" });
-      }
-      // Only use the secondary service when no provider was requested. The
-      // redeem page sends an explicit provider so a token key cannot be
-      // silently interpreted as a credit key (or vice versa).
-      if (input.provider === undefined) {
-        const result = await checkMiraiSubKey(input.apiKey);
-        const { source: _source, ...safeResult } = result;
-        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-        return res.json({ ...safeResult, provider: "sub" });
-      }
-      return res.status(upstream.status).json({ error: body.message || "The API key could not be checked" });
+      const result = await checkAccessProviders({
+        primary: async () => {
+          const upstream = await proxyPublicApi("/usage/check", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://miraiapi.com", ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}) },
+            body: JSON.stringify({ api_key: input.apiKey }), redirect: "manual", signal: AbortSignal.timeout(15000),
+          });
+          const body = await upstream.json().catch(() => null);
+          if (!upstream.ok || !body || body.success === false) {
+            throw new CreditAccessError(upstream.status === 429 ? "Too many key checks. Please try again shortly." : upstream.ok || upstream.status < 500 ? "This API key could not be verified." : "API key verification is temporarily unavailable. Please try again shortly.", upstream.status === 429 ? 429 : upstream.ok || upstream.status < 500 ? 400 : 502);
+          }
+          forwardUsageSessionCookie(upstream, res);
+          return body.data ?? body;
+        },
+        sub: () => checkMiraiSubKey(input.apiKey),
+      }, input.provider);
+      const { source: _source, ...safeResult } = result.value;
+      try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+      res.json({ ...safeResult, provider: result.provider });
     } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 

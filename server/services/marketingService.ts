@@ -100,13 +100,41 @@ export async function selectedMarketingProducts(campaign: MarketingCampaign): Pr
   return db.select().from(products).where(inArray(products.id, ids));
 }
 
-function productCards(items: Product[], siteOrigin: string): string {
-  return items.map(product => {
-    const image = product.imageUrl && /^https?:\/\//i.test(product.imageUrl)
-      ? `<img src="${escapeHtml(product.imageUrl)}" alt="${escapeHtml(product.name)}" width="72" height="72" style="width:72px;height:72px;object-fit:cover;border-radius:10px;display:block" />`
-      : "";
-    return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 14px;border:1px solid #e5e7eb;border-radius:12px"><tr><td style="padding:14px;width:72px;vertical-align:top">${image}</td><td style="padding:14px;vertical-align:top"><strong style="font-size:16px;color:#111827">${escapeHtml(product.name)}</strong><div style="margin-top:5px;color:#4b5563;font-size:14px">${escapeHtml(product.description).slice(0, 280)}</div><div style="margin-top:8px;font-weight:700;color:#111827">$${Number(product.price).toFixed(2)}</div><a href="${escapeHtml(siteOrigin)}" style="display:inline-block;margin-top:10px;color:#0f766e;font-weight:600">View product</a></td></tr></table>`;
-  }).join("");
+export function resolveMarketingImageUrl(imageUrl: string | null | undefined, siteOrigin: string): string | null {
+  const raw = String(imageUrl || '').trim();
+  if (!raw) return null;
+  if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(raw)) return raw;
+  try {
+    // Site uploads are stored as /uploads/... and must be made absolute for
+    // email clients. A relative URL was the reason previews/sent mail lost images.
+    const resolved = new URL(raw, new URL(siteOrigin).origin + '/');
+    if (!['http:', 'https:'].includes(resolved.protocol) || resolved.username || resolved.password) return null;
+    return resolved.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function renderMarketingProductCards(items: Product[], siteOrigin: string): string {
+  const cards = items.map(product => {
+    const name = escapeHtml(product.name);
+    const imageUrl = resolveMarketingImageUrl(product.imageUrl, siteOrigin);
+    const initial = escapeHtml((String(product.name || '').trim()[0] || 'B').toUpperCase());
+    const image = imageUrl
+      ? '<img src="' + escapeHtml(imageUrl) + '" alt="' + name + '" width="112" height="112" style="display:block;width:112px;height:112px;object-fit:cover;border-radius:14px;border:1px solid #dbe5e3;background:#f8fafc" />'
+      : '<table role="presentation" width="112" height="112" cellspacing="0" cellpadding="0" style="width:112px;height:112px;border-radius:14px;background:#0f766e"><tr><td align="center" style="color:#ffffff;font-size:38px;font-weight:700;font-family:Arial,sans-serif">' + initial + '</td></tr></table>';
+    const description = escapeHtml(String(product.description || '').replace(/\s+/g, ' ').trim().slice(0, 320));
+    return '<table class="bb-product-card" role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;margin:0 0 16px;border:1px solid #dbe5e3;border-radius:16px;border-collapse:separate;background:#ffffff">' +
+      '<tr><td class="bb-product-image-cell" style="padding:18px;vertical-align:top;width:112px">' + image + '</td>' +
+      '<td class="bb-product-detail-cell" style="padding:18px 18px 18px 0;vertical-align:top;font-family:Arial,sans-serif">' +
+      '<div style="font-size:18px;line-height:24px;font-weight:700;color:#111827;overflow-wrap:anywhere;word-break:break-word">' + name + '</div>' +
+      (description ? '<div style="margin-top:7px;font-size:14px;line-height:22px;color:#5b6572">' + description + '</div>' : '') +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:16px"><tr>' +
+      '<td style="vertical-align:middle"><span style="font-size:20px;line-height:26px;font-weight:700;color:#0f766e">$' + Number(product.price).toFixed(2) + '</span></td>' +
+      '<td align="right" style="vertical-align:middle"><a href="' + escapeHtml(siteOrigin) + '" style="display:inline-block;padding:10px 15px;border-radius:10px;background:#0f766e;color:#ffffff;text-decoration:none;font-size:13px;font-weight:700">View in store</a></td>' +
+      '</tr></table></td></tr></table>';
+  }).join('');
+  return cards ? '<style>@media only screen and (max-width:480px){.bb-product-image-cell{display:block!important;width:auto!important;padding:18px 18px 0!important}.bb-product-detail-cell{display:block!important;width:auto!important;padding:16px 18px 18px!important}}</style>' + cards : '';
 }
 
 export async function renderMarketingEmail(campaign: MarketingCampaign, recipientEmail: string): Promise<{ subject: string; html: string }> {
@@ -122,10 +150,11 @@ export async function renderMarketingEmail(campaign: MarketingCampaign, recipien
   const values: Record<string, string> = {
     shopName: escapeHtml(shopName || "BuyBit"),
     customerEmail: escapeHtml(recipientEmail),
-    productCards: productCards(items, siteOrigin),
+    productCards: renderMarketingProductCards(items, siteOrigin),
     productName: escapeHtml(first?.name || ""),
     productPrice: first ? `$${Number(first.price).toFixed(2)}` : "",
     productDescription: escapeHtml(first?.description || ""),
+    productImage: escapeHtml(resolveMarketingImageUrl(first?.imageUrl, siteOrigin) || ""),
     productUrl: siteOrigin,
     unsubscribeUrl,
     themeColor: "#0f766e",

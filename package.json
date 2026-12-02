@@ -8,11 +8,12 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
-    "test": "npm run test:payments && npm run test:integration && npm run test:mirai",
+    "test": "npm run test:payments && npm run test:integration && npm run test:mirai && npm run test:marketing",
     "test:payments": "node --import tsx --test server/nowpayments.test.ts",
     "test:integration": "node --import tsx --test server/credit.test.ts server/fulfillment.test.ts server/checkout.test.ts",
     "test:mirai": "node --import tsx --test server/mirai.test.ts server/miraisub.test.ts",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "test:marketing": "node --import tsx --test server/marketing.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

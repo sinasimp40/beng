@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildCreditSetup } from "@shared/credit-access";
+import { buildClaudeDesktopConfig } from "@shared/claude-desktop";
+import { checkAccessProviders } from "./access-key-detection";
 import { creditGatewayPath, isMiraiSubCode, MIRAI_SUB_CODE_PATTERN, normalizeCreditHistory, parseMiraiSubHistory } from "./miraisub";
 
 const models = ["claude-opus-test", "claude-sonnet-test", "claude-haiku-test", "gpt-test-small", "gpt-test-medium"];
@@ -94,5 +96,78 @@ describe("Credit request history normalization", () => {
     assert.equal(nested.items.length, 1);
     assert.equal(normalizeCreditHistory(nested.items[0]).status, "success");
     assert.equal(normalizeCreditHistory(nested.items[0]).total_tokens, 21);
+  });
+});
+
+
+describe("Claude Desktop gateway import", () => {
+  it("creates the documented schema version 2 configuration", () => {
+    const config = JSON.parse(buildClaudeDesktopConfig("https://buybit.cloud/credit/anthropic", "sk-test-key"));
+    assert.deepEqual(config, {
+      $schemaVersion: 2,
+      inference: { provider: "gateway", baseUrl: "https://buybit.cloud/credit/anthropic", credential: { kind: "static", apiKey: "sk-test-key" } },
+      models: { discoveryEnabled: true },
+    });
+  });
+
+  it("uses the token endpoint and follows a changed site domain", () => {
+    const config = JSON.parse(buildClaudeDesktopConfig("https://new-domain.example/anthropic", "sk-test-key"));
+    assert.equal(config.inference.baseUrl, "https://new-domain.example/anthropic");
+    assert.equal(config.models.discoveryEnabled, true);
+    assert.equal(config.env, undefined);
+  });
+
+  it("offers Claude Desktop only for Claude credit access", () => {
+    const setup = buildCreditSetup({ origin: "https://buybit.cloud", family: "claude", app: "claude-desktop", apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] });
+    assert.equal(setup.downloadFilename, "buybit-claude-desktop.json");
+    assert.equal(JSON.parse(setup.config).$schemaVersion, 2);
+    assert.equal(setup.installer, false);
+    assert.throws(() => buildCreditSetup({ origin: "https://buybit.cloud", family: "gpt", app: "claude-desktop", apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] }));
+  });
+});
+
+describe("automatic API key provider detection", () => {
+  it("uses the credit check only if a primary key is not recognized", async () => {
+    let creditChecks = 0;
+    const result = await checkAccessProviders({
+      primary: async () => { throw Object.assign(new Error("invalid"), { status: 400 }); },
+      sub: async () => { creditChecks++; return { family: "claude" }; },
+    });
+    assert.equal(result.provider, "sub");
+    assert.equal(creditChecks, 1);
+  });
+
+  it("keeps token quota checks on their own provider", async () => {
+    let creditChecks = 0;
+    const result = await checkAccessProviders({
+      primary: async () => ({ quota_total: 1000, quota_remaining: 500 }),
+      sub: async () => { creditChecks++; return { family: "claude" }; },
+    });
+    assert.equal(result.provider, "primary");
+    assert.equal(creditChecks, 0);
+  });
+
+  it("can verify a credit key when the token service is unreachable", async () => {
+    const result = await checkAccessProviders({
+      primary: async () => { throw new Error("network unavailable"); },
+      sub: async () => ({ family: "gpt" }),
+    });
+    assert.equal(result.provider, "sub");
+  });
+
+  it("preserves service errors if neither provider can verify the key", async () => {
+    const unavailable = Object.assign(new Error("temporarily unavailable"), { status: 502 });
+    await assert.rejects(() => checkAccessProviders({
+      primary: async () => { throw unavailable; },
+      sub: async () => { throw Object.assign(new Error("invalid key"), { status: 400 }); },
+    }), error => error === unavailable);
+  });
+
+  it("honors explicit providers for older clients", async () => {
+    const result = await checkAccessProviders({
+      primary: async () => { throw new Error("Must not call primary"); },
+      sub: async () => ({ family: "claude" }),
+    }, "sub");
+    assert.equal(result.provider, "sub");
   });
 });
