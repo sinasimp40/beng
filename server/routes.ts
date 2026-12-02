@@ -2589,10 +2589,16 @@ export async function registerRoutes(
         try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
         return res.json({ ...(body.data ?? body), provider: "primary" });
       }
-      const result = await checkMiraiSubKey(input.apiKey);
-      const { source: _source, ...safeResult } = result;
-      try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-      res.json({ ...safeResult, provider: "sub" });
+      // Only use the secondary service when no provider was requested. The
+      // redeem page sends an explicit provider so a token key cannot be
+      // silently interpreted as a credit key (or vice versa).
+      if (input.provider === undefined) {
+        const result = await checkMiraiSubKey(input.apiKey);
+        const { source: _source, ...safeResult } = result;
+        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+        return res.json({ ...safeResult, provider: "sub" });
+      }
+      return res.status(upstream.status).json({ error: body.message || "The API key could not be checked" });
     } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 
@@ -2645,6 +2651,11 @@ export async function registerRoutes(
       else res.end();
     }
   };
+
+  // Dedicated BuyBit routes for USD-credit keys. They prevent a slow retry through
+  // the token-quota gateway, while keeping the customer-facing hostname BuyBit.
+  app.all("/credit/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/credit\/v1/, forwardMiraiSubApi));
+  app.all("/credit/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/credit\/anthropic/, forwardMiraiSubAnthropicApi));
 
   // Public, BuyBit-branded OpenAI-compatible gateway. Keep the legacy path
   // for existing customers that previously copied its configuration.

@@ -39,10 +39,43 @@ async function portalRequest<T>(path: string, body: Record<string, unknown>, sch
 }
 const previewSchema = z.object({ status: z.enum(["unused", "redeemed", "processing"]), family: creditFamilySchema, usd: z.number().nonnegative(), days: z.number().positive(), source: z.string().optional(), redeemed_at: z.union([z.string(), z.number()]).nullable().optional() });
 const usageSchema = z.object({ key: z.string().optional(), family: creditFamilySchema, plan: z.string().optional(), source: z.string().optional(), state: z.string(), limit_usd: z.number().nonnegative(), used_usd: z.number().nonnegative(), expires_at: z.union([z.string(), z.number()]).nullable().optional(), stats24h: z.object({ ok: z.number().nonnegative().optional(), err: z.number().nonnegative().optional(), tokens: z.number().nonnegative().optional(), usd: z.number().nonnegative().optional() }).optional() });
-const historyItemSchema = z.object({ created_at: z.union([z.string(), z.number()]).nullable().optional(), model: z.string().nullable().optional(), kind: z.string().optional(), status_code: z.union([z.string(), z.number()]).nullable().optional(), input_tokens: z.number().optional(), output_tokens: z.number().optional(), cache_creation_tokens: z.number().optional(), cache_read_tokens: z.number().optional(), cost: z.number().optional(), duration_ms: z.number().optional(), endpoint: z.string().optional() });
+// The credit service emits null for timing and token fields when a request
+// fails before that measurement exists. Keep those records instead of
+// rejecting the complete history response because one field is null.
+const nullableNumber = z.number().finite().nullable().optional();
+const nullableText = z.string().nullable().optional();
+const historyItemSchema = z.object({
+  created_at: z.union([z.string(), z.number()]).nullable().optional(),
+  model: nullableText,
+  kind: nullableText,
+  status: nullableText,
+  ok: z.boolean().nullable().optional(),
+  status_code: z.union([z.string(), z.number()]).nullable().optional(),
+  input_tokens: nullableNumber,
+  output_tokens: nullableNumber,
+  cache_creation_tokens: nullableNumber,
+  cache_read_tokens: nullableNumber,
+  cost: nullableNumber,
+  duration_ms: nullableNumber,
+  endpoint: nullableText,
+}).passthrough();
+const historyObjectSchema = z.object({ items: z.array(historyItemSchema).default([]) }).passthrough();
+// Accept the documented envelope as well as a bare item list or a `data`
+// envelope. Different upstream deployments have returned all three shapes.
+const historyResponseSchema = z.preprocess((value) => {
+  if (Array.isArray(value)) return { items: value };
+  if (!value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.items)) return record;
+  const data = record.data;
+  if (Array.isArray(data)) return { items: data };
+  if (data && typeof data === "object" && Array.isArray((data as Record<string, unknown>).items)) return data;
+  return record;
+}, historyObjectSchema);
 const redeemSchema = z.object({ key: z.string().regex(/^sk-[A-Za-z0-9_-]+$/), family: creditFamilySchema.optional(), topped_up: z.boolean().optional(), already: z.boolean().optional() });
 export type MiraiSubUsage = z.infer<typeof usageSchema>;
 export type MiraiSubHistoryItem = z.infer<typeof historyItemSchema>;
+export const parseMiraiSubHistory = (value: unknown) => historyResponseSchema.parse(value);
 function normalizeMiraiSubKey(key: string) {
   const value = key.trim();
   if (!/^sk-[A-Za-z0-9_-]{6,300}$/.test(value)) throw new CreditAccessError(errorMessages.invalid_key, 400);
@@ -53,7 +86,7 @@ export const previewMiraiSubCode = (code: string) => {
   return portalRequest("/api/redeem/preview", { code: code.trim().toUpperCase() }, previewSchema);
 };
 export const checkMiraiSubKey = (key: string) => portalRequest("/api/check", { key: normalizeMiraiSubKey(key) }, usageSchema);
-export const getMiraiSubHistory = (key: string) => portalRequest("/api/history", { key: normalizeMiraiSubKey(key) }, z.object({ items: z.array(historyItemSchema) }));
+export const getMiraiSubHistory = (key: string): Promise<{ items: MiraiSubHistoryItem[] }> => portalRequest<{ items: MiraiSubHistoryItem[] }>("/api/history", { key: normalizeMiraiSubKey(key) }, historyResponseSchema as z.ZodType<{ items: MiraiSubHistoryItem[] }>);
 
 export async function redeemMiraiSubCode(code: string, existingKey?: string) {
   const preview = await previewMiraiSubCode(code);
@@ -72,7 +105,23 @@ export async function redeemMiraiSubCode(code: string, existingKey?: string) {
 }
 
 export function normalizeCreditHistory(item: MiraiSubHistoryItem) {
-  return { created_at: item.created_at ?? undefined, model: item.model ?? undefined, status: item.kind === "ok" ? "success" : "error", error_code: item.kind !== "ok" && item.status_code ? String(item.status_code) : undefined, prompt_tokens: item.input_tokens, completion_tokens: item.output_tokens, cache_write_tokens: item.cache_creation_tokens, cache_read_tokens: item.cache_read_tokens, total_tokens: (item.input_tokens || 0) + (item.output_tokens || 0) + (item.cache_creation_tokens || 0) + (item.cache_read_tokens || 0), cost_usd: item.cost, endpoint: item.endpoint, duration_ms: item.duration_ms };
+  const kind = String(item.kind || "").toLowerCase();
+  const httpStatus = Number(item.status_code);
+  const succeeded = item.ok === true || ["ok", "success", "succeeded"].includes(kind) || (!kind && Number.isFinite(httpStatus) && httpStatus >= 200 && httpStatus < 400);
+  return {
+    created_at: item.created_at ?? undefined,
+    model: item.model ?? undefined,
+    status: succeeded ? "success" : "error",
+    error_code: !succeeded && item.status_code != null ? String(item.status_code) : undefined,
+    prompt_tokens: item.input_tokens ?? undefined,
+    completion_tokens: item.output_tokens ?? undefined,
+    cache_write_tokens: item.cache_creation_tokens ?? undefined,
+    cache_read_tokens: item.cache_read_tokens ?? undefined,
+    total_tokens: (item.input_tokens ?? 0) + (item.output_tokens ?? 0) + (item.cache_creation_tokens ?? 0) + (item.cache_read_tokens ?? 0),
+    cost_usd: item.cost ?? undefined,
+    endpoint: item.endpoint ?? undefined,
+    duration_ms: item.duration_ms ?? undefined,
+  };
 }
 function sanitizeMiraiSubCatalog(value: CreditCatalog): CreditCatalog {
   return { ...value, plans: value.plans.map(({ source: _source, ...plan }) => plan) };

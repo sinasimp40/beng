@@ -42,7 +42,7 @@ export function buildCreditSetup(input: CreditSetupInput) {
   const choose = (value: string) => models.includes(value) ? value : models[0] || "YOUR_MODEL";
   const model = choose(input.model), opus = choose(input.opus), sonnet = choose(input.sonnet), haiku = choose(input.haiku);
   const apiKey = input.apiKey.trim() || "sk-YOUR_KEY";
-  const openAiBaseUrl = `${origin}/v1`, anthropicBaseUrl = `${origin}/anthropic`;
+  const openAiBaseUrl = `${origin}/credit/v1`, anthropicBaseUrl = `${origin}/credit/anthropic`;
   let pkg = "", files: SetupFile[] = [], config = "", after = "";
   if (input.app === "claude-code") {
     pkg = "@anthropic-ai/claude-code";
@@ -69,9 +69,12 @@ export function buildCreditSetup(input: CreditSetupInput) {
   const sh = ["set -eu", "umask 077"];
   const win: string[] = [];
   if (pkg) {
-    ps.push(`npm.cmd install -g ${pkg}`, "if ($LASTEXITCODE -ne 0) { throw 'Application installation failed' }");
-    sh.push(`npm install -g ${pkg}`);
-    win.push(`call npm install -g ${pkg}`, "if errorlevel 1 exit /b 1");
+    // Claude Code requires its published postinstall script. Allow only that
+    // package's script rather than enabling scripts globally.
+    const allowInstallScript = input.app === "claude-code" ? "--allow-scripts=@anthropic-ai/claude-code " : "";
+    ps.push(`npm.cmd install -g ${allowInstallScript}${pkg}`, "if ($LASTEXITCODE -ne 0) { throw 'Application installation failed' }");
+    sh.push(`npm install -g ${allowInstallScript}${pkg}`);
+    win.push(`call npm install -g ${allowInstallScript}${pkg}`, "if errorlevel 1 exit /b 1");
   }
   // CMD delegates writing to Node with a base64 JSON plan. This avoids CMD
   // percent expansion, PowerShell here-string injection, and quoting secrets.

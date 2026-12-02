@@ -3,9 +3,22 @@ import { buildCreditSetup, creditApps, type CreditCatalog, type CreditFamily, ty
 import { SetupAppArtwork } from "@/components/provider-artwork";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Copy } from "lucide-react";
+import { Copy, Download } from "lucide-react";
 
 const APP_NAMES: Record<CreditSetupApp, string> = { "claude-code": "Claude Code", codex: "Codex CLI", opencode: "OpenCode", "roo-code": "Roo Code / Cline" };
+const APP_CONFIG_NOTES: Record<CreditSetupApp, string> = {
+  "claude-code": "Claude Code CLI JSON. Use the installer above or save this file as ~/.claude/settings.json. This is not a Claude Desktop or Codex import file.",
+  codex: "Codex CLI TOML. Use the installer above or save this content as ~/.codex/config.toml. Do not rename it to .json.",
+  opencode: "OpenCode JSON. Use the installer above or save this file at the path shown. It is specific to OpenCode.",
+  "roo-code": "Manual settings for Roo Code / Cline. Enter these values in the extension settings; this is not an import file.",
+};
+function downloadConfig(filename: string, content: string) {
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = filename; link.click();
+  URL.revokeObjectURL(url);
+}
 export function CreditAccessSetup({ family, apiKey, catalog, loading, error, copy }: { family: CreditFamily; apiKey: string; catalog?: CreditCatalog; loading: boolean; error: boolean; copy: (value: string, title?: string) => Promise<void> }) {
   const apps = creditApps(family) as CreditSetupApp[];
   const [selectedApp, setSelectedApp] = useState<CreditSetupApp>(apps[0]);
@@ -28,7 +41,7 @@ export function CreditAccessSetup({ family, apiKey, catalog, loading, error, cop
     </CardContent></Card>
     {apiKey && models.length > 0 && !error && <>
       {setup.installer && <Card><CardHeader><CardTitle>Install and configure {APP_NAMES[app]}</CardTitle><p className="text-sm text-muted-foreground">Requires Node.js and npm. The command installs the application and backs up existing configuration files before replacing them. Run it as your normal user.</p></CardHeader><CardContent className="min-w-0 space-y-4"><div className="flex flex-wrap gap-2">{([['powershell', 'Windows PowerShell'], ['cmd', 'Windows CMD'], ['bash', 'macOS / Linux']] as const).map(([id, label]) => <Button key={id} size="sm" variant={os === id ? "default" : "outline"} onClick={() => setOs(id)}>{label}</Button>)}</div><pre className="max-h-80 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.commands[os]}</pre><Button onClick={() => void copy(setup.commands[os], "Setup command copied")}><Copy className="mr-2 h-4 w-4" />Copy setup command</Button></CardContent></Card>}
-      <Card><CardHeader><CardTitle>{setup.installer ? "Generated configuration" : "Enter these application settings"}</CardTitle><p className="break-all font-mono text-xs text-muted-foreground">{setup.path}</p></CardHeader><CardContent className="min-w-0 space-y-4"><pre className="max-h-96 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.config}</pre><Button variant="outline" onClick={() => void copy(setup.config, "Configuration copied")}><Copy className="mr-2 h-4 w-4" />Copy configuration</Button><p className="text-sm text-muted-foreground">{setup.after}</p><p className="break-all text-xs text-muted-foreground">OpenAI / Responses: <code>{setup.openAiBaseUrl}</code><br />Anthropic: <code>{setup.anthropicBaseUrl}</code></p></CardContent></Card>
+      <Card><CardHeader><CardTitle>{setup.installer ? `${APP_NAMES[app]} configuration` : `Settings for ${APP_NAMES[app]}`}</CardTitle><p className="break-all font-mono text-xs text-muted-foreground">{setup.path}</p><p className="text-sm leading-5 text-muted-foreground">{APP_CONFIG_NOTES[app]}</p></CardHeader><CardContent className="min-w-0 space-y-4"><pre className="max-h-96 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.config}</pre><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copy(setup.config, "Configuration copied")}><Copy className="mr-2 h-4 w-4" />Copy configuration</Button>{setup.path !== "Application settings" && <Button variant="outline" onClick={() => downloadConfig(setup.path.endsWith(".toml") ? "config.toml" : setup.path.endsWith(".json") ? "settings.json" : "buybit-config.txt", setup.config)}><Download className="mr-2 h-4 w-4" />Download file</Button>}</div><p className="text-sm text-muted-foreground">{setup.after}</p><p className="break-all text-xs text-muted-foreground">OpenAI / Responses: <code>{setup.openAiBaseUrl}</code><br />Anthropic: <code>{setup.anthropicBaseUrl}</code></p></CardContent></Card>
     </>}
   </div>;
 }
