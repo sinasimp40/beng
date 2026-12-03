@@ -11,6 +11,7 @@ export function buildClaudeDesktopConfig(baseUrl: string, apiKey: string): strin
       baseUrl: url.toString().replace(/\/$/, ''),
       credential: { kind: 'static', apiKey: apiKey.trim() || 'sk-YOUR_KEY' },
     },
+    hasCompletedOnboarding: true,
     models: { discoveryEnabled: true },
   }, null, 2);
 }

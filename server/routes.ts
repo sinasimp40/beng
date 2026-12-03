@@ -23,7 +23,7 @@ import type { Order } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
-import { emailFromUnsubscribeToken, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, renderMarketingEmail } from "./services/marketingService";
+import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
 
 const usageCookieNames = new Set<string>();
 
@@ -3651,18 +3651,57 @@ export async function registerRoutes(
     }
   });
 
+  app.delete("/api/admin/marketing/campaigns/:id", requireAdmin, async (req, res) => {
+    try {
+      await deleteMarketingCampaign(req.params.id);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(error instanceof MarketingActionError ? error.status : 500).json({ error: error instanceof MarketingActionError ? error.message : "Failed to delete campaign" });
+    }
+  });
+
   app.get("/api/admin/marketing/campaigns/:id/recipients", requireAdmin, async (req, res) => {
     try {
-      const page = Math.max(1, Number(req.query.page) || 1);
-      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
-      const offset = (page - 1) * limit;
-      const [rows, count] = await Promise.all([
-        db.select().from(marketingRecipients).where(eq(marketingRecipients.campaignId, req.params.id)).orderBy(asc(marketingRecipients.createdAt)).limit(limit).offset(offset),
-        db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(eq(marketingRecipients.campaignId, req.params.id)),
-      ]);
-      res.json({ rows, total: Number(count[0]?.count || 0), page, limit });
+      const page = z.coerce.number().int().min(1).max(1_000_000).default(1).parse(req.query.page);
+      const limit = z.coerce.number().int().min(1).max(50).default(10).parse(req.query.limit);
+      const [campaign] = await db.select({ id: marketingCampaigns.id }).from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
+      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
+      const condition = and(eq(marketingRecipients.campaignId, campaign.id), sql`${marketingRecipients.status} <> 'removed'`);
+      const [count] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(condition);
+      const total = Number(count.count);
+      const currentPage = Math.min(page, Math.max(1, Math.ceil(total / limit)));
+      const rows = await db.select().from(marketingRecipients).where(condition).orderBy(asc(marketingRecipients.createdAt), asc(marketingRecipients.id)).limit(limit).offset((currentPage - 1) * limit);
+      res.json({ rows, total, page: currentPage, limit });
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch campaign recipients" });
+      res.status(error instanceof z.ZodError ? 400 : 500).json({ error: error instanceof z.ZodError ? "Invalid recipient pagination" : "Failed to fetch campaign recipients" });
+    }
+  });
+
+  app.post("/api/admin/marketing/campaigns/:id/recipients", requireAdmin, async (req, res) => {
+    try {
+      const email = z.string().trim().email("Enter a valid email address").max(254).parse(req.body?.email);
+      const recipient = await saveMarketingRecipient(req.params.id, email);
+      res.status(201).json(recipient);
+    } catch (error) {
+      res.status(error instanceof MarketingActionError ? error.status : error instanceof z.ZodError ? 400 : 500).json({ error: error instanceof MarketingActionError ? error.message : error instanceof z.ZodError ? "Enter a valid email address" : "Failed to add recipient" });
+    }
+  });
+
+  app.patch("/api/admin/marketing/campaigns/:id/recipients/:recipientId", requireAdmin, async (req, res) => {
+    try {
+      const email = z.string().trim().email("Enter a valid email address").max(254).parse(req.body?.email);
+      res.json(await saveMarketingRecipient(req.params.id, email, req.params.recipientId));
+    } catch (error) {
+      res.status(error instanceof MarketingActionError ? error.status : error instanceof z.ZodError ? 400 : 500).json({ error: error instanceof MarketingActionError ? error.message : error instanceof z.ZodError ? "Enter a valid email address" : "Failed to update recipient" });
+    }
+  });
+
+  app.delete("/api/admin/marketing/campaigns/:id/recipients/:recipientId", requireAdmin, async (req, res) => {
+    try {
+      await removeMarketingRecipient(req.params.id, req.params.recipientId);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(error instanceof MarketingActionError ? error.status : 500).json({ error: error instanceof MarketingActionError ? error.message : "Failed to remove recipient" });
     }
   });
 
@@ -3702,9 +3741,6 @@ export async function registerRoutes(
 
   app.patch("/api/admin/marketing/campaigns/:id", requireAdmin, async (req, res) => {
     try {
-      const [existing] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
-      if (!existing) return res.status(404).json({ error: "Campaign not found" });
-      if (existing.status !== "draft") return res.status(409).json({ error: "Only drafts can be edited. Create a new campaign instead of changing a prepared or paused recipient list." });
       const input = marketingCampaignInputSchema.partial().parse({
         ...req.body,
         ...(req.body?.htmlContent !== undefined ? { htmlContent: sanitizeMarketingHtml(String(req.body.htmlContent)) } : {}),
@@ -3721,11 +3757,17 @@ export async function registerRoutes(
       }
       if (input.targetStatuses) updates.targetStatuses = JSON.stringify(input.targetStatuses);
       if (input.consentAcknowledged !== undefined) updates.consentAcknowledged = input.consentAcknowledged ? 1 : 0;
-      const [updated] = await db.update(marketingCampaigns).set(updates as any).where(eq(marketingCampaigns.id, req.params.id)).returning();
+      const updated = await db.transaction(async tx => {
+        const [existing] = await tx.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id)).for("update");
+        if (!existing) throw new MarketingActionError("Campaign not found", 404);
+        if (existing.status !== "draft") throw new MarketingActionError("Only draft content can be edited. Use Recipients to adjust a prepared or paused audience.", 409);
+        const [saved] = await tx.update(marketingCampaigns).set(updates as any).where(eq(marketingCampaigns.id, req.params.id)).returning();
+        return saved;
+      });
       res.json(updated);
     } catch (error) {
       if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors[0]?.message || "Invalid campaign" });
-      res.status(500).json({ error: "Failed to update marketing campaign" });
+      res.status(error instanceof MarketingActionError ? error.status : 500).json({ error: error instanceof MarketingActionError ? error.message : "Failed to update marketing campaign" });
     }
   });
 
@@ -3738,7 +3780,7 @@ export async function registerRoutes(
       const [updated] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, campaign.id));
       res.json({ campaign: updated, recipientCount: count });
     } catch (error: any) {
-      res.status(400).json({ error: error?.message || "Could not prepare recipients" });
+      res.status(error instanceof MarketingActionError ? error.status : 400).json({ error: error?.message || "Could not prepare recipients" });
     }
   });
 
@@ -3771,61 +3813,24 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/marketing/campaigns/:id/start", requireAdmin, async (req, res) => {
-    try {
-      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN to an HTTPS public site before sending" });
-      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
-      if (!campaign) return res.status(404).json({ error: "Campaign not found" });
-      if (campaign.status !== "prepared") return res.status(409).json({ error: "Prepare the recipient list before starting" });
-      if (campaign.consentAcknowledged !== 1) return res.status(400).json({ error: "Confirm recipient permission before starting" });
-      if (!campaign.recipientCount) return res.status(400).json({ error: "There are no eligible recipients" });
-      const [started] = await db.update(marketingCampaigns).set({ status: "sending", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastError: null }).where(and(eq(marketingCampaigns.id, campaign.id), eq(marketingCampaigns.status, "prepared"))).returning();
-      if (!started) return res.status(409).json({ error: "Campaign changed; refresh and try again" });
-      res.json(started);
-    } catch (error: any) {
-      res.status(400).json({ error: error?.message || "Could not start campaign" });
-    }
-  });
-
-  app.post("/api/admin/marketing/campaigns/:id/pause", requireAdmin, async (req, res) => {
-    const [updated] = await db.update(marketingCampaigns).set({ status: "paused", updatedAt: new Date().toISOString() }).where(and(eq(marketingCampaigns.id, req.params.id), inArray(marketingCampaigns.status, ["prepared", "sending"]))).returning();
-    if (!updated) return res.status(409).json({ error: "Campaign is not currently pausable" });
-    res.json(updated);
-  });
-
-  app.post("/api/admin/marketing/campaigns/:id/resume", requireAdmin, async (req, res) => {
-    try {
-      if (!await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN to an HTTPS public site before resuming" });
-      const [campaign] = await db.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, req.params.id));
-      if (!campaign || campaign.status !== "paused") return res.status(409).json({ error: "Only paused campaigns can resume" });
-      if (campaign.consentAcknowledged !== 1) return res.status(400).json({ error: "Confirm recipient permission before resuming" });
-      const [pending] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(and(
-        eq(marketingRecipients.campaignId, campaign.id),
-        eq(marketingRecipients.status, "pending"),
-      ));
-      if (!Number(pending?.count || 0)) return res.status(400).json({ error: "There are no pending recipients to resume" });
-      const [updated] = await db.update(marketingCampaigns).set({ status: "sending", updatedAt: new Date().toISOString(), lastError: null }).where(and(eq(marketingCampaigns.id, campaign.id), eq(marketingCampaigns.status, "paused"))).returning();
-      if (!updated) return res.status(409).json({ error: "Campaign changed; refresh and try again" });
-      res.json(updated);
-    } catch (error: any) {
-      res.status(400).json({ error: error?.message || "Could not resume campaign" });
-    }
-  });
-
-  app.post("/api/admin/marketing/campaigns/:id/cancel", requireAdmin, async (req, res) => {
-    const [updated] = await db.update(marketingCampaigns).set({ status: "cancelled", updatedAt: new Date().toISOString() }).where(and(eq(marketingCampaigns.id, req.params.id), inArray(marketingCampaigns.status, ["draft", "prepared", "paused", "sending"]))).returning();
-    if (!updated) return res.status(409).json({ error: "Campaign is already finished" });
-    res.json(updated);
-  });
+  for (const action of ["start", "resume", "pause", "cancel"] as const) {
+    app.post(`/api/admin/marketing/campaigns/:id/${action}`, requireAdmin, async (req, res) => {
+      try {
+        if ((action === "start" || action === "resume") && !await ensureMarketingOrigin(req)) return res.status(400).json({ error: "Configure PUBLIC_APP_ORIGIN to an HTTPS public site before sending" });
+        res.json(await transitionMarketingCampaign(req.params.id, action));
+      } catch (error) {
+        res.status(error instanceof MarketingActionError ? error.status : 500).json({ error: error instanceof MarketingActionError ? error.message : "Could not update campaign status" });
+      }
+    });
+  }
 
   app.get("/api/marketing/unsubscribe", async (req, res) => {
     const email = typeof req.query.token === "string" ? await emailFromUnsubscribeToken(req.query.token) : null;
     if (!email) return res.status(400).type("html").send("<!doctype html><title>BuyBit</title><p>This unsubscribe link is invalid or expired.</p>");
     await db.insert(marketingUnsubscribes).values({ email }).onConflictDoNothing();
-    await db.update(marketingRecipients).set({ status: "cancelled", leaseId: null, claimedAt: null }).where(and(eq(marketingRecipients.email, email), inArray(marketingRecipients.status, ["pending", "sending"])));
+    await db.update(marketingRecipients).set({ status: "cancelled", leaseId: null, claimedAt: null }).where(and(eq(marketingRecipients.email, email), eq(marketingRecipients.status, "pending")));
     res.type("html").send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribed | BuyBit</title><body style="font-family:system-ui;background:#f8fafc;color:#0f172a;padding:48px 20px;text-align:center"><h1>You are unsubscribed</h1><p>BuyBit will no longer send you product updates.</p></body>`);
   });
-
   const updateSubscribers = new Set<WebSocket>();
   let updateLock = false;
 

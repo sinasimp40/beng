@@ -106,6 +106,7 @@ describe("Claude Desktop gateway import", () => {
     assert.deepEqual(config, {
       $schemaVersion: 2,
       inference: { provider: "gateway", baseUrl: "https://buybit.cloud/credit/anthropic", credential: { kind: "static", apiKey: "sk-test-key" } },
+      hasCompletedOnboarding: true,
       models: { discoveryEnabled: true },
     });
   });
@@ -114,6 +115,7 @@ describe("Claude Desktop gateway import", () => {
     const config = JSON.parse(buildClaudeDesktopConfig("https://new-domain.example/anthropic", "sk-test-key"));
     assert.equal(config.inference.baseUrl, "https://new-domain.example/anthropic");
     assert.equal(config.models.discoveryEnabled, true);
+    assert.equal(config.hasCompletedOnboarding, true);
     assert.equal(config.env, undefined);
   });
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
-const { resolveMarketingImageUrl, renderMarketingProductCards } = await import("./services/marketingService");
+const { marketingEmailBlockReason, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards } = await import("./services/marketingService");
 
 describe("marketing product imagery", () => {
   it("makes locally hosted uploads absolute for email clients", () => {
@@ -29,5 +29,30 @@ describe("marketing product imagery", () => {
     const html = renderMarketingProductCards([{ name: "Access", description: "", price: 1.2, imageUrl: null } as any], "https://buybit.cloud");
     assert.ok(!html.includes("<img"));
     assert.ok(html.includes("View in store"));
+  });
+});
+
+
+describe("marketing recipient safeguards", () => {
+  it("excludes every admin account and unsubscribed email from campaign audiences", () => {
+    const users = [
+      { email: "admin@example.com", role: "admin", banned: 0 },
+      { email: "customer@example.com", role: "user", banned: 0 },
+      { email: "banned@example.com", role: "user", banned: 1 },
+    ];
+    assert.match(marketingEmailBlockReason("admin@example.com", users, []) || "", /Admin accounts are excluded/);
+    assert.match(marketingEmailBlockReason("ADMIN@example.com", users, []) || "", /Admin accounts are excluded/);
+    assert.match(marketingEmailBlockReason("banned@example.com", users, []) || "", /banned/);
+    assert.match(marketingEmailBlockReason("customer@example.com", users, [{ email: "customer@example.com" }]) || "", /unsubscribed/);
+    assert.equal(marketingEmailBlockReason("customer@example.com", users, []), null);
+  });
+
+  it("also excludes the acting admin email when that account is not present in the user query", () => {
+    assert.match(marketingEmailBlockReason("owner@example.com", [], [], "owner@example.com") || "", /Admin accounts are excluded/);
+  });
+
+  it("allows audience cleanup while preserving sent and in-flight delivery records", () => {
+    for (const status of ["pending", "failed", "cancelled"]) assert.equal(marketingRecipientCanBeRemoved(status), true);
+    for (const status of ["sent", "sending", "removed", "unknown"]) assert.equal(marketingRecipientCanBeRemoved(status), false);
   });
 });

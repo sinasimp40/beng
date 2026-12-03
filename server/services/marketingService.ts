@@ -1,10 +1,10 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "../db";
 import { emailService } from "../email";
 import { storage } from "../storage";
 import { marketingCampaigns, marketingRecipients, marketingUnsubscribes, orders, products, users } from "@shared/schema";
-import type { MarketingCampaign, Product } from "@shared/schema";
+import type { MarketingCampaign, MarketingRecipient, Product } from "@shared/schema";
 
 export const MARKETING_STATUSES = ["creating", "pending", "confirming", "fulfilling", "completed", "failed", "fulfillment_failed", "refunded"] as const;
 export const MARKETING_CAMPAIGN_STATUSES = ["draft", "prepared", "sending", "paused", "completed", "cancelled", "failed"] as const;
@@ -81,11 +81,7 @@ export async function emailFromUnsubscribeToken(token: string): Promise<string |
   const [encoded, received] = token.split(".");
   if (!encoded || !received) return null;
   let email: string | null = null;
-  try {
-    email = normalizeEmail(Buffer.from(encoded, "base64url").toString("utf8"));
-  } catch (error) {
-    return null;
-  }
+  try { email = normalizeEmail(Buffer.from(encoded, "base64url").toString("utf8")); } catch { return null; }
   if (!email) return null;
   const expected = createHmac("sha256", await unsubscribeSecret()).update(email).digest("base64url");
   const receivedBytes = Buffer.from(received);
@@ -93,7 +89,6 @@ export async function emailFromUnsubscribeToken(token: string): Promise<string |
   if (receivedBytes.length !== expectedBytes.length || !timingSafeEqual(receivedBytes, expectedBytes)) return null;
   return email;
 }
-
 export async function selectedMarketingProducts(campaign: MarketingCampaign): Promise<Product[]> {
   const ids = parseStringArray(campaign.productIds);
   if (!ids.length) return [];
@@ -171,51 +166,177 @@ export async function renderMarketingEmail(campaign: MarketingCampaign, recipien
   }
   return { subject, html };
 }
+export class MarketingActionError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
 
-export async function prepareMarketingRecipients(campaign: MarketingCampaign): Promise<number> {
-  const statuses = parseStringArray(campaign.targetStatuses, MARKETING_STATUSES);
-  if (!statuses.length) throw new Error("Choose at least one order status");
+type MarketingTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type AudienceUser = { email: string; banned: number; role: string };
+export const EDITABLE_MARKETING_STATUSES = ["draft", "prepared", "paused"] as const;
+export const REMOVABLE_MARKETING_RECIPIENT_STATUSES = ["pending", "failed", "cancelled"] as const;
 
-  const [matchingOrders, registeredUsers, unsubscribedRows] = await Promise.all([
-    db.select({ email: orders.email, status: orders.status }).from(orders).where(inArray(orders.status, statuses)),
-    db.select({ email: users.email, banned: users.banned }).from(users),
-    db.select({ email: marketingUnsubscribes.email }).from(marketingUnsubscribes),
+export function marketingRecipientCanBeRemoved(status: string): boolean {
+  return (REMOVABLE_MARKETING_RECIPIENT_STATUSES as readonly string[]).includes(status);
+}
+
+export function marketingEmailBlockReason(email: string, accounts: AudienceUser[], unsubscribes: { email: string }[], adminEmail?: string | null): string | null {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return "Enter a valid email address";
+  const matches = accounts.filter(account => normalizeEmail(account.email) === normalized);
+  if (normalizeEmail(adminEmail) === normalized || matches.some(account => account.role === "admin")) return "Admin accounts are excluded from campaigns. Use Send test to me instead.";
+  if (matches.some(account => account.banned === 1)) return "This account is banned and cannot receive marketing email";
+  if (unsubscribes.some(row => normalizeEmail(row.email) === normalized)) return "This email has unsubscribed from product updates";
+  return null;
+}
+
+async function lockedMarketingCampaign(tx: MarketingTransaction, id: string): Promise<MarketingCampaign> {
+  const [campaign] = await tx.select().from(marketingCampaigns).where(eq(marketingCampaigns.id, id)).for("update");
+  if (!campaign) throw new MarketingActionError("Campaign not found", 404);
+  return campaign;
+}
+
+async function assertAudienceEditable(tx: MarketingTransaction, campaign: MarketingCampaign): Promise<void> {
+  if (!(EDITABLE_MARKETING_STATUSES as readonly string[]).includes(campaign.status)) throw new MarketingActionError("Recipients can be changed on draft, prepared, or paused campaigns. Pause sending first.", 409);
+  const [inFlight] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients)
+    .where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "sending"))).limit(1);
+  if (inFlight) throw new MarketingActionError("An email is still being delivered. Wait for it to finish before changing recipients.", 409);
+}
+
+async function recipientBlockReason(database: Pick<MarketingTransaction, "select">, email: string, adminEmail?: string | null): Promise<string | null> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return "Enter a valid email address";
+  const [accounts, unsubscribes] = await Promise.all([
+    database.select({ email: users.email, role: users.role, banned: users.banned }).from(users).where(sql`lower(trim(${users.email})) = ${normalized}`),
+    database.select({ email: marketingUnsubscribes.email }).from(marketingUnsubscribes).where(sql`lower(trim(${marketingUnsubscribes.email})) = ${normalized}`),
   ]);
-  const blocked = new Set(registeredUsers.filter(user => user.banned === 1).map(user => user.email.trim().toLowerCase()));
-  const unsubscribed = new Set(unsubscribedRows.map(row => row.email));
-  const recipients = new Map<string, Set<string>>();
-  for (const order of matchingOrders) {
-    const email = normalizeEmail(order.email);
-    if (!email || blocked.has(email) || unsubscribed.has(email)) continue;
-    const statusesForEmail = recipients.get(email) || new Set<string>();
-    statusesForEmail.add(order.status);
-    recipients.set(email, statusesForEmail);
-  }
+  return marketingEmailBlockReason(normalized, accounts, unsubscribes, adminEmail);
+}
+async function refreshMarketingCounts(tx: MarketingTransaction, campaignId: string): Promise<MarketingCampaign> {
+  const [counts] = await tx.select({
+    total: sql<number>`count(*) filter (where ${marketingRecipients.status} <> 'removed')::int`,
+    sent: sql<number>`count(*) filter (where ${marketingRecipients.status} = 'sent')::int`,
+    failed: sql<number>`count(*) filter (where ${marketingRecipients.status} = 'failed')::int`,
+  }).from(marketingRecipients).where(eq(marketingRecipients.campaignId, campaignId));
+  const [campaign] = await tx.update(marketingCampaigns).set({
+    recipientCount: Number(counts.total), sentCount: Number(counts.sent), failedCount: Number(counts.failed), updatedAt: new Date().toISOString(),
+  }).where(eq(marketingCampaigns.id, campaignId)).returning();
+  return campaign;
+}
 
-  for (const [email, matched] of recipients) {
-    const existing = await db.select({ id: marketingRecipients.id }).from(marketingRecipients)
-      .where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.email, email)))
-      .limit(1);
-    if (!existing.length) {
-      await db.insert(marketingRecipients).values({
-        campaignId: campaign.id,
-        email,
-        matchedStatuses: JSON.stringify([...matched]),
-        status: "pending",
-        nextAttemptAt: new Date().toISOString(),
-      }).onConflictDoNothing();
+export async function prepareMarketingRecipients(input: Pick<MarketingCampaign, "id">): Promise<number> {
+  return db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, input.id);
+    await assertAudienceEditable(tx, campaign);
+    const statuses = parseStringArray(campaign.targetStatuses, MARKETING_STATUSES);
+    if (!statuses.length) throw new MarketingActionError("Choose at least one order status");
+    const [matchingOrders, accounts, unsubscribes, queued] = await Promise.all([
+      tx.select({ email: orders.email, status: orders.status }).from(orders).where(inArray(orders.status, statuses)),
+      tx.select({ email: users.email, banned: users.banned, role: users.role }).from(users),
+      tx.select({ email: marketingUnsubscribes.email }).from(marketingUnsubscribes),
+      tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "pending"))),
+    ]);
+    // This also cleans lists prepared before admin exclusion was introduced.
+    for (const row of queued) {
+      const reason = marketingEmailBlockReason(row.email, accounts, unsubscribes, campaign.createdByEmail);
+      if (reason) await tx.update(marketingRecipients).set({ status: "removed", lastError: reason }).where(eq(marketingRecipients.id, row.id));
     }
-  }
+    const recipients = new Map<string, Set<string>>();
+    for (const order of matchingOrders) {
+      const email = normalizeEmail(order.email);
+      if (!email || marketingEmailBlockReason(email, accounts, unsubscribes, campaign.createdByEmail)) continue;
+      const matched = recipients.get(email) || new Set<string>();
+      matched.add(order.status);
+      recipients.set(email, matched);
+    }
+    const existing = await tx.select({ email: marketingRecipients.email }).from(marketingRecipients).where(eq(marketingRecipients.campaignId, campaign.id));
+    const knownEmails = new Set(existing.map(row => normalizeEmail(row.email)));
+    const additions = [...recipients].filter(([email]) => !knownEmails.has(email)).map(([email, matched]) => ({
+      campaignId: campaign.id, email, matchedStatuses: JSON.stringify([...matched]), status: "pending", nextAttemptAt: new Date().toISOString(),
+    }));
+    // Removed rows remain as campaign-only exclusions, so preparing again cannot
+    // silently put a removed or edited-away address back into the sending list.
+    for (let offset = 0; offset < additions.length; offset += 500) {
+      await tx.insert(marketingRecipients).values(additions.slice(offset, offset + 500)).onConflictDoNothing();
+    }
+    await tx.update(marketingCampaigns).set({ status: campaign.status === "paused" ? "paused" : "prepared", lastError: null }).where(eq(marketingCampaigns.id, campaign.id));
+    return (await refreshMarketingCounts(tx, campaign.id)).recipientCount;
+  });
+}
 
-  const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients)
-    .where(eq(marketingRecipients.campaignId, campaign.id));
-  await db.update(marketingCampaigns).set({
-    recipientCount: Number(count || 0),
-    status: "prepared",
-    updatedAt: new Date().toISOString(),
-    lastError: null,
-  }).where(eq(marketingCampaigns.id, campaign.id));
-  return Number(count || 0);
+export async function saveMarketingRecipient(campaignId: string, rawEmail: string, recipientId?: string): Promise<MarketingRecipient> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) throw new MarketingActionError("Enter a valid email address");
+  return db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, campaignId);
+    await assertAudienceEditable(tx, campaign);
+    const reason = await recipientBlockReason(tx, email, campaign.createdByEmail);
+    if (reason) throw new MarketingActionError(reason);
+    let previous: MarketingRecipient | undefined;
+    if (recipientId) {
+      [previous] = await tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.id, recipientId), eq(marketingRecipients.campaignId, campaignId)));
+      if (!previous) throw new MarketingActionError("Recipient not found", 404);
+      if (previous.status !== "pending" || previous.attempts !== 0) throw new MarketingActionError("Only recipients with no delivery attempts can be edited", 409);
+      if (normalizeEmail(previous.email) === email) return previous;
+    }
+    const [duplicate] = await tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaignId), sql`lower(trim(${marketingRecipients.email})) = ${email}`));
+    if (duplicate && (duplicate.status !== "removed" || duplicate.attempts !== 0)) throw new MarketingActionError("This email is already in the campaign", 409);
+    const values = { email, status: "pending", source: "manual", matchedStatuses: previous?.matchedStatuses || "[]", nextAttemptAt: new Date().toISOString(), lastError: null };
+    let recipient: MarketingRecipient;
+    if (duplicate) {
+      [recipient] = await tx.update(marketingRecipients).set(values).where(eq(marketingRecipients.id, duplicate.id)).returning();
+    } else {
+      [recipient] = await tx.insert(marketingRecipients).values({ campaignId, ...values }).returning();
+    }
+    if (previous) await tx.update(marketingRecipients).set({ status: "removed", lastError: "Email edited before delivery" }).where(eq(marketingRecipients.id, previous.id));
+    await refreshMarketingCounts(tx, campaignId);
+    return recipient;
+  });
+}
+
+export async function removeMarketingRecipient(campaignId: string, recipientId: string): Promise<void> {
+  await db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, campaignId);
+    await assertAudienceEditable(tx, campaign);
+    const [recipient] = await tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.id, recipientId), eq(marketingRecipients.campaignId, campaignId)));
+    if (!recipient) throw new MarketingActionError("Recipient not found", 404);
+    if (!marketingRecipientCanBeRemoved(recipient.status)) throw new MarketingActionError("Sent recipients are kept as delivery history. Pending, failed, or cancelled recipients can be removed.", 409);
+    await tx.update(marketingRecipients).set({ status: "removed", lastError: "Removed from this campaign by an admin" }).where(eq(marketingRecipients.id, recipientId));
+    await refreshMarketingCounts(tx, campaignId);
+  });
+}
+
+export async function deleteMarketingCampaign(id: string): Promise<void> {
+  await db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, id);
+    if (campaign.status === "sending") throw new MarketingActionError("Pause or cancel sending before deleting this campaign", 409);
+    const [inFlight] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, id), eq(marketingRecipients.status, "sending"))).limit(1);
+    if (inFlight) throw new MarketingActionError("An email is still being delivered. Wait for it to finish before deleting this campaign.", 409);
+    // The FK deletes only this campaign's recipient log. Customer and order data stay intact.
+    await tx.delete(marketingCampaigns).where(eq(marketingCampaigns.id, id));
+  });
+}
+
+export async function transitionMarketingCampaign(id: string, action: "start" | "resume" | "pause" | "cancel"): Promise<MarketingCampaign> {
+  return db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, id);
+    if (action === "start" || action === "resume") {
+      if (campaign.status !== (action === "start" ? "prepared" : "paused")) throw new MarketingActionError(action === "start" ? "Prepare the recipient list before starting" : "Only paused campaigns can resume", 409);
+      if (campaign.consentAcknowledged !== 1) throw new MarketingActionError("Confirm recipient permission before sending");
+      const [pending] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, id), eq(marketingRecipients.status, "pending"))).limit(1);
+      if (!pending) throw new MarketingActionError("There are no pending recipients to send");
+    } else if (action === "pause" && !["prepared", "sending"].includes(campaign.status)) {
+      throw new MarketingActionError("Campaign is not currently pausable", 409);
+    } else if (action === "cancel" && !["draft", "prepared", "paused", "sending"].includes(campaign.status)) {
+      throw new MarketingActionError("Campaign is already finished", 409);
+    }
+    const now = new Date().toISOString();
+    const [updated] = await tx.update(marketingCampaigns).set({
+      status: action === "pause" ? "paused" : action === "cancel" ? "cancelled" : "sending", updatedAt: now,
+      ...(action === "start" ? { startedAt: now } : {}),
+      ...(action === "start" || action === "resume" ? { lastError: null } : {}),
+    }).where(eq(marketingCampaigns.id, id)).returning();
+    return updated;
+  });
 }
 
 function manilaDayStart(): string {
@@ -224,103 +345,70 @@ function manilaDayStart(): string {
   return new Date(Date.UTC(manila.getUTCFullYear(), manila.getUTCMonth(), manila.getUTCDate()) - offset).toISOString();
 }
 
-async function processCampaign(campaign: MarketingCampaign): Promise<void> {
-  const [{ count: sentToday }] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients)
-    .where(and(
-      eq(marketingRecipients.campaignId, campaign.id),
-      eq(marketingRecipients.status, "sent"),
-      gte(marketingRecipients.sentAt, manilaDayStart()),
-    ));
-  if (Number(sentToday || 0) >= campaign.dailyLimit) return;
-
-  const now = new Date();
-  const nowIso = now.toISOString();
-  const leaseExpiry = new Date(now.getTime() - LEASE_TIMEOUT_MS).toISOString();
-  // A stale SMTP attempt has an unknown outcome. Mark it failed for review
-  // instead of retrying it and risking a duplicate message.
-  const stale = await db.update(marketingRecipients).set({
-    status: "failed", leaseId: null, claimedAt: null,
-    lastError: "Delivery outcome is uncertain after a worker interruption; it was not retried automatically.",
-  }).where(and(
-    eq(marketingRecipients.campaignId, campaign.id),
-    eq(marketingRecipients.status, "sending"),
-    lte(marketingRecipients.claimedAt, leaseExpiry),
-  )).returning({ id: marketingRecipients.id });
-  if (stale.length) {
-    await db.update(marketingCampaigns).set({ failedCount: sql`${marketingCampaigns.failedCount} + ${stale.length}`, updatedAt: nowIso }).where(eq(marketingCampaigns.id, campaign.id));
-  }
-  // Atomically reserve this campaign's next delivery slot across all PM2
-  // workers, preventing concurrent workers from bypassing the delay.
-  const nextSendAt = new Date(now.getTime() + campaign.sendDelaySeconds * 1000).toISOString();
-  const [sendSlot] = await db.update(marketingCampaigns).set({ nextSendAt, updatedAt: nowIso })
-    .where(and(
-      eq(marketingCampaigns.id, campaign.id),
-      eq(marketingCampaigns.status, "sending"),
-      or(isNull(marketingCampaigns.nextSendAt), lte(marketingCampaigns.nextSendAt, nowIso)),
-    )).returning({ id: marketingCampaigns.id });
-  if (!sendSlot) return;
-  const [recipient] = await db.select().from(marketingRecipients)
-    .where(and(
-      eq(marketingRecipients.campaignId, campaign.id),
-      eq(marketingRecipients.status, "pending"),
-      lte(marketingRecipients.nextAttemptAt, nowIso),
-    ))
-    .orderBy(asc(marketingRecipients.createdAt))
-    .limit(1);
-  if (!recipient) {
-    const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients)
-      .where(and(eq(marketingRecipients.campaignId, campaign.id), inArray(marketingRecipients.status, ["pending", "sending"])));
-    if (Number(count || 0) === 0) {
-      await db.update(marketingCampaigns).set({ status: "completed", completedAt: nowIso, updatedAt: nowIso })
-        .where(and(eq(marketingCampaigns.id, campaign.id), eq(marketingCampaigns.status, "sending")));
+// Claiming and admin edits share a campaign-row lock. A paused campaign cannot
+// acquire a new delivery lease while its recipient list is being changed.
+export async function claimMarketingDelivery(campaignId: string): Promise<{ campaign: MarketingCampaign; recipient: MarketingRecipient; leaseId: string } | null> {
+  return db.transaction(async tx => {
+    const campaign = await lockedMarketingCampaign(tx, campaignId);
+    if (campaign.status !== "sending") return null;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const stale = await tx.update(marketingRecipients).set({
+      status: "failed", leaseId: null, claimedAt: null,
+      lastError: "Delivery outcome is uncertain after a worker interruption; it was not retried automatically.",
+    }).where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "sending"), lte(marketingRecipients.claimedAt, new Date(now.getTime() - LEASE_TIMEOUT_MS).toISOString()))).returning({ id: marketingRecipients.id });
+    if (stale.length) await refreshMarketingCounts(tx, campaign.id);
+    const [recipient] = await tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "pending"), lte(marketingRecipients.nextAttemptAt, nowIso))).orderBy(asc(marketingRecipients.createdAt), asc(marketingRecipients.id)).limit(1).for("update");
+    if (!recipient) {
+      const [remaining] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaign.id), inArray(marketingRecipients.status, ["pending", "sending"]))).limit(1);
+      if (!remaining) await tx.update(marketingCampaigns).set({ status: "completed", completedAt: nowIso, updatedAt: nowIso }).where(eq(marketingCampaigns.id, campaign.id));
+      return null;
     }
-    return;
-  }
+    if (campaign.nextSendAt && campaign.nextSendAt > nowIso) return null;
+    const [{ count: sentToday }] = await tx.select({ count: sql<number>`count(*)::int` }).from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "sent"), gte(marketingRecipients.sentAt, manilaDayStart())));
+    if (Number(sentToday) >= campaign.dailyLimit) return null;
+    const [inFlight] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients).where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "sending"))).limit(1);
+    if (inFlight) return null;
+    const leaseId = randomUUID();
+    await tx.update(marketingCampaigns).set({ nextSendAt: new Date(now.getTime() + campaign.sendDelaySeconds * 1000).toISOString(), updatedAt: nowIso }).where(eq(marketingCampaigns.id, campaign.id));
+    const [claimed] = await tx.update(marketingRecipients).set({ status: "sending", leaseId, claimedAt: nowIso, attempts: sql`${marketingRecipients.attempts} + 1`, lastError: null }).where(eq(marketingRecipients.id, recipient.id)).returning();
+    return { campaign, recipient: claimed, leaseId };
+  });
+}
 
-  const leaseId = randomUUID();
-  const [claimed] = await db.update(marketingRecipients).set({
-    status: "sending",
-    leaseId,
-    claimedAt: nowIso,
-    attempts: sql`${marketingRecipients.attempts} + 1`,
-    lastError: null,
-  }).where(and(
-    eq(marketingRecipients.id, recipient.id),
-    eq(marketingRecipients.status, recipient.status),
-    lte(marketingRecipients.nextAttemptAt, nowIso),
-  )).returning();
-  if (!claimed) return;
+async function finishMarketingDelivery(campaignId: string, recipientId: string, leaseId: string, status: "sent" | "failed" | "cancelled", error?: string): Promise<void> {
+  await db.transaction(async tx => {
+    await lockedMarketingCampaign(tx, campaignId);
+    const [updated] = await tx.update(marketingRecipients).set({ status, leaseId: null, claimedAt: null, lastError: error || null, ...(status === "sent" ? { sentAt: new Date().toISOString() } : {}) })
+      .where(and(eq(marketingRecipients.id, recipientId), eq(marketingRecipients.status, "sending"), eq(marketingRecipients.leaseId, leaseId))).returning({ id: marketingRecipients.id });
+    if (updated) {
+      await refreshMarketingCounts(tx, campaignId);
+      if (status === "failed") await tx.update(marketingCampaigns).set({ lastError: error }).where(eq(marketingCampaigns.id, campaignId));
+    }
+  });
+}
 
+async function processCampaign(input: MarketingCampaign): Promise<void> {
+  const delivery = await claimMarketingDelivery(input.id).catch(error => {
+    if (error instanceof MarketingActionError && error.status === 404) return null;
+    throw error;
+  });
+  if (!delivery) return;
+  const { campaign, recipient, leaseId } = delivery;
   try {
-    const [unsubscribed] = await db.select({ id: marketingUnsubscribes.id }).from(marketingUnsubscribes)
-      .where(eq(marketingUnsubscribes.email, claimed.email)).limit(1);
-    if (unsubscribed) {
-      await db.update(marketingRecipients).set({ status: "cancelled", leaseId: null, claimedAt: null })
-        .where(and(eq(marketingRecipients.id, claimed.id), eq(marketingRecipients.leaseId, leaseId)));
-      return;
-    }
-    const rendered = await renderMarketingEmail(campaign, claimed.email);
-    const digest = createHash("sha256").update(`${campaign.id}:${claimed.email}`).digest("hex").slice(0, 32);
-    const result = await emailService.sendEmail({
-      to: claimed.email,
-      subject: rendered.subject,
-      html: rendered.html,
-      messageId: `<marketing-${digest}@buybit.local>`,
-    });
+    // Recheck at delivery time as well: this covers old prepared lists and an
+    // account promoted to admin or unsubscribed after preparation.
+    const reason = await recipientBlockReason(db, recipient.email, campaign.createdByEmail);
+    if (reason) { await finishMarketingDelivery(campaign.id, recipient.id, leaseId, "cancelled", reason); return; }
+    const rendered = await renderMarketingEmail(campaign, recipient.email);
+    const [stillClaimed] = await db.select({ id: marketingRecipients.id }).from(marketingRecipients).where(and(eq(marketingRecipients.id, recipient.id), eq(marketingRecipients.status, "sending"), eq(marketingRecipients.leaseId, leaseId)));
+    if (!stillClaimed) return;
+    const digest = createHash("sha256").update(`${campaign.id}:${recipient.email}`).digest("hex").slice(0, 32);
+    const result = await emailService.sendEmail({ to: recipient.email, subject: rendered.subject, html: rendered.html, messageId: `<marketing-${digest}@buybit.local>` });
     if (!result.success) throw new Error(result.error || "SMTP delivery failed");
-    await db.update(marketingRecipients).set({ status: "sent", sentAt: new Date().toISOString(), leaseId: null, claimedAt: null })
-      .where(and(eq(marketingRecipients.id, claimed.id), eq(marketingRecipients.leaseId, leaseId)));
-    await db.update(marketingCampaigns).set({ sentCount: sql`${marketingCampaigns.sentCount} + 1`, updatedAt: new Date().toISOString() })
-      .where(eq(marketingCampaigns.id, campaign.id));
+    await finishMarketingDelivery(campaign.id, recipient.id, leaseId, "sent");
   } catch (error: any) {
-    const message = String(error?.message || "Delivery failed").slice(0, 1000);
-    await db.update(marketingRecipients).set({ status: "failed", leaseId: null, claimedAt: null, lastError: message })
-      .where(and(eq(marketingRecipients.id, claimed.id), eq(marketingRecipients.leaseId, leaseId)));
-    await db.update(marketingCampaigns).set({
-      failedCount: sql`${marketingCampaigns.failedCount} + 1`,
-      lastError: message,
-      updatedAt: new Date().toISOString(),
-    }).where(eq(marketingCampaigns.id, campaign.id));
+    await finishMarketingDelivery(campaign.id, recipient.id, leaseId, "failed", String(error?.message || "Delivery failed").slice(0, 1000));
   }
 }
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { MarketingCampaign, MarketingRecipient, ProductWithVariants } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { AdminPagination } from "@/components/admin/admin-pagination";
-import { Megaphone, Eye, Loader2, Mail, Pause, Play, RefreshCw, Save, Send, Square, Users } from "lucide-react";
+import { Megaphone, Eye, Loader2, Mail, Pause, Pencil, Play, Plus, RefreshCw, Save, Send, Square, Trash2, Users, X } from "lucide-react";
 import { naturalProductCompare } from "@shared/product-sort";
 
 type CampaignForm = {
@@ -95,19 +95,35 @@ export function MailMarketing() {
   const [preview, setPreview] = useState<{ subject: string; html: string } | null>(null);
   const [startTarget, setStartTarget] = useState<MarketingCampaign | null>(null);
   const [recipientPage, setRecipientPage] = useState(1);
+  const [campaignPage, setCampaignPage] = useState(1);
+  const [recipientEmail, setRecipientEmail] = useState("");
+  const [editingRecipientId, setEditingRecipientId] = useState<string | null>(null);
+  const [editingRecipientEmail, setEditingRecipientEmail] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<MarketingCampaign | null>(null);
   const pageSize = 10;
 
   const { data: products = [] } = useQuery<ProductWithVariants[]>({ queryKey: ["/api/products?admin=true"] });
   const { data: campaigns = [], isLoading } = useQuery<MarketingCampaign[]>({ queryKey: ["/api/admin/marketing/campaigns"], refetchInterval: 10_000 });
   const activeCampaign = campaigns.find(campaign => campaign.id === selectedCampaignId) || null;
-  const { data: recipientData } = useQuery<{ rows: MarketingRecipient[]; total: number }>({
+  const campaignPages = Math.max(1, Math.ceil(campaigns.length / pageSize));
+  const visibleCampaigns = useMemo(() => campaigns.slice((Math.min(campaignPage, campaignPages) - 1) * pageSize, Math.min(campaignPage, campaignPages) * pageSize), [campaigns, campaignPage, campaignPages]);
+  const { data: recipientData } = useQuery<{ rows: MarketingRecipient[]; total: number; page?: number }>({
     queryKey: ["/api/admin/marketing/campaigns", selectedCampaignId, "recipients", recipientPage],
     enabled: Boolean(selectedCampaignId),
+    refetchInterval: selectedCampaignId ? 5_000 : false,
     queryFn: async () => {
       const response = await apiRequest("GET", `/api/admin/marketing/campaigns/${selectedCampaignId}/recipients?page=${recipientPage}&limit=${pageSize}`);
       return response.json();
     },
   });
+
+  useEffect(() => {
+    if (campaignPage > campaignPages) setCampaignPage(campaignPages);
+  }, [campaignPage, campaignPages]);
+
+  useEffect(() => {
+    if (recipientData?.page && recipientData.page !== recipientPage) setRecipientPage(recipientData.page);
+  }, [recipientData?.page, recipientPage]);
 
   const availableProducts = useMemo(() => products
     .filter(product => product.enabled === 1 && !(product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))
@@ -141,6 +157,7 @@ export function MailMarketing() {
     mutationFn: async (id: string) => apiRequest("POST", `/api/admin/marketing/campaigns/${id}/prepare-recipients`).then(response => response.json()),
     onSuccess: (result: { campaign: MarketingCampaign; recipientCount: number }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/marketing/campaigns"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/marketing/campaigns", result.campaign.id, "recipients"] });
       setSelectedCampaignId(result.campaign.id);
       toast({ title: "Recipients prepared", description: `${result.recipientCount} unique eligible recipient(s).` });
     },
@@ -159,6 +176,17 @@ export function MailMarketing() {
     onError: (error: Error) => toast({ title: "Test email failed", description: error.message, variant: "destructive" }),
   });
 
+  const deleteCampaignMutation = useMutation({
+    mutationFn: async (id: string) => apiRequest("DELETE", `/api/admin/marketing/campaigns/${id}`).then(response => response.json()),
+    onSuccess: (_result, id) => { if (selectedCampaignId === id) reset(); queryClient.invalidateQueries({ queryKey: ["/api/admin/marketing/campaigns"] }); toast({ title: "Campaign deleted", description: "Its campaign-only recipient list was deleted too." }); },
+    onError: (error: Error) => toast({ title: "Could not delete campaign", description: error.message, variant: "destructive" }),
+  });
+  const recipientMutation = useMutation({
+    mutationFn: async ({ method, recipientId, email }: { method: "POST" | "PATCH" | "DELETE"; recipientId?: string; email?: string }) => apiRequest(method, `/api/admin/marketing/campaigns/${selectedCampaignId}/recipients${recipientId ? `/${recipientId}` : ""}`, email ? { email } : undefined).then(response => response.json()),
+    onSuccess: () => { setRecipientEmail(""); setEditingRecipientId(null); setEditingRecipientEmail(""); queryClient.invalidateQueries({ queryKey: ["/api/admin/marketing/campaigns", selectedCampaignId, "recipients"] }); queryClient.invalidateQueries({ queryKey: ["/api/admin/marketing/campaigns"] }); toast({ title: "Recipient list updated" }); },
+    onError: (error: Error) => toast({ title: "Could not update recipient", description: error.message, variant: "destructive" }),
+  });
+
   const update = <K extends keyof CampaignForm>(key: K, value: CampaignForm[K]) => { setForm(current => ({ ...current, [key]: value })); setPreview(null); };
   const toggleProduct = (id: string) => update("productIds", form.productIds.includes(id) ? form.productIds.filter(value => value !== id) : [...form.productIds, id]);
   const toggleStatus = (status: string) => update("targetStatuses", form.targetStatuses.includes(status) ? form.targetStatuses.filter(value => value !== status) : [...form.targetStatuses, status]);
@@ -170,9 +198,12 @@ export function MailMarketing() {
     setForm(formFromCampaign(campaign));
     if (!keepPreview) setPreview(null);
     setRecipientPage(1);
+    setRecipientEmail("");
+    setEditingRecipientId(null);
+    setEditingRecipientEmail("");
   };
   const loadCampaign = (campaign: MarketingCampaign) => selectCampaign(campaign);
-  const reset = () => { setSelectedCampaignId(null); setForm({ ...blankForm, productIds: [], targetStatuses: [...blankForm.targetStatuses] }); setPreview(null); setRecipientPage(1); };
+  const reset = () => { setSelectedCampaignId(null); setForm({ ...blankForm, productIds: [], targetStatuses: [...blankForm.targetStatuses] }); setPreview(null); setRecipientPage(1); setRecipientEmail(""); setEditingRecipientId(null); setEditingRecipientEmail(""); };
   const saveBefore = async (action: "preview" | "test" | "prepare") => {
     try {
       const campaign = await saveMutation.mutateAsync();
@@ -186,6 +217,7 @@ export function MailMarketing() {
 
   const editable = !activeCampaign || activeCampaign.status === "draft";
   const selectedNames = availableProducts.filter(product => form.productIds.includes(product.id)).map(product => product.name);
+  const recipientEditable = Boolean(activeCampaign && ["draft", "prepared", "paused"].includes(activeCampaign.status));
 
   return <div className="space-y-6">
     <Card className="border-amber-500/30 bg-amber-500/5">
@@ -209,9 +241,11 @@ export function MailMarketing() {
       <div className="space-y-6"><Card><CardHeader><CardTitle className="text-base">Preview</CardTitle></CardHeader><CardContent>{preview ? <div className="space-y-3"><p className="rounded-md bg-muted/40 p-3 text-sm"><span className="text-muted-foreground">Subject: </span>{preview.subject}</p><iframe title="Marketing email preview" srcDoc={preview.html} sandbox="allow-same-origin" className="h-[620px] w-full rounded-xl border bg-[#edf4f3]" /></div> : <div className="flex min-h-[220px] flex-col items-center justify-center text-center text-sm text-muted-foreground"><Eye className="mb-3 h-8 w-8 opacity-40" /><p>Save a draft, then preview it here.</p></div>}</CardContent></Card><Card><CardHeader><CardTitle className="text-base">Delivery estimate</CardTitle></CardHeader><CardContent className="space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">Recipients</span><span className="font-semibold">{activeCampaign?.recipientCount || 0}</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Selected statuses</span><span className="text-right font-medium">{form.targetStatuses.map(statusLabel).join(", ") || "None"}</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Minimum interval</span><span>{form.sendDelaySeconds}s</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Approx. total time</span><span>{activeCampaign?.recipientCount ? `${Math.ceil((activeCampaign.recipientCount * Number(form.sendDelaySeconds)) / 60)} min+` : "—"}</span></div></CardContent></Card></div>
     </div>
 
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><RefreshCw className="h-5 w-5 text-primary" />Campaign history</CardTitle></CardHeader><CardContent>{isLoading ? <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div> : campaigns.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No campaigns yet.</p> : <div className="space-y-3">{campaigns.map(campaign => <div key={campaign.id} className={`grid gap-3 rounded-lg border p-4 lg:grid-cols-[minmax(0,1.4fr)_auto_auto_auto] lg:items-center ${selectedCampaignId === campaign.id ? "border-primary/60 bg-primary/5" : ""}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="truncate font-medium">{campaign.name}</p><Badge variant={campaign.status === "sending" ? "default" : campaign.status === "completed" ? "secondary" : "outline"}>{campaign.status}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{campaign.sentCount} sent · {campaign.failedCount} failed · {campaign.recipientCount} recipients · updated {new Date(campaign.updatedAt).toLocaleString()}</p></div><Button variant="outline" size="sm" onClick={() => loadCampaign(campaign)} disabled={campaign.status !== "draft"} title={campaign.status !== "draft" ? "Only drafts can be edited" : "Edit draft"}>Edit draft</Button><div className="flex flex-wrap gap-2">{campaign.status === "prepared" && <Button size="sm" onClick={() => setStartTarget(campaign)} className="gap-1"><Play className="h-3.5 w-3.5" />Start</Button>}{campaign.status === "sending" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "pause" })} className="gap-1"><Pause className="h-3.5 w-3.5" />Pause</Button>}{campaign.status === "paused" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "resume" })} className="gap-1"><Play className="h-3.5 w-3.5" />Resume</Button>}</div><div className="flex flex-wrap gap-2">{["draft", "prepared", "paused", "sending"].includes(campaign.status) && <Button size="sm" variant="ghost" onClick={() => actionMutation.mutate({ id: campaign.id, action: "cancel" })} className="gap-1 text-destructive"><Square className="h-3.5 w-3.5" />Cancel</Button>}{campaign.status !== "draft" && <Button size="sm" variant="ghost" onClick={() => selectCampaign(campaign)} className="gap-1"><Users className="h-3.5 w-3.5" />Recipients</Button>}</div></div>)}</div>}</CardContent></Card>
+    <Card><CardHeader><CardTitle className="flex items-center gap-2"><RefreshCw className="h-5 w-5 text-primary" />Campaign history</CardTitle><p className="text-sm text-muted-foreground">Campaigns are paginated. Draft, prepared, and paused campaign audiences can be reviewed and adjusted.</p></CardHeader><CardContent>{isLoading ? <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div> : campaigns.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No campaigns yet.</p> : <><div className="space-y-3">{visibleCampaigns.map(campaign => <div key={campaign.id} className={`grid gap-3 rounded-lg border p-4 lg:grid-cols-[minmax(0,1.4fr)_auto_auto_auto] lg:items-center ${selectedCampaignId === campaign.id ? "border-primary/60 bg-primary/5" : ""}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="truncate font-medium">{campaign.name}</p><Badge variant={campaign.status === "sending" ? "default" : campaign.status === "completed" ? "secondary" : "outline"}>{campaign.status}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{campaign.sentCount} sent · {campaign.failedCount} failed · {campaign.recipientCount} recipients · updated {new Date(campaign.updatedAt).toLocaleString()}</p></div><Button variant="outline" size="sm" onClick={() => loadCampaign(campaign)} disabled={campaign.status !== "draft"} title={campaign.status !== "draft" ? "Only draft content can be edited" : "Edit draft"}>Edit draft</Button><div className="flex flex-wrap gap-2">{campaign.status === "prepared" && <Button size="sm" onClick={() => setStartTarget(campaign)} className="gap-1"><Play className="h-3.5 w-3.5" />Start</Button>}{campaign.status === "sending" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "pause" })} className="gap-1"><Pause className="h-3.5 w-3.5" />Pause</Button>}{campaign.status === "paused" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "resume" })} className="gap-1"><Play className="h-3.5 w-3.5" />Resume</Button>}</div><div className="flex flex-wrap gap-1"><Button size="sm" variant="ghost" onClick={() => selectCampaign(campaign)} className="gap-1"><Users className="h-3.5 w-3.5" />Recipients</Button>{["draft", "prepared", "paused", "sending"].includes(campaign.status) && <Button size="sm" variant="ghost" onClick={() => actionMutation.mutate({ id: campaign.id, action: "cancel" })} className="gap-1 text-destructive"><Square className="h-3.5 w-3.5" />Cancel</Button>}<Button size="sm" variant="ghost" aria-label={`Delete ${campaign.name}`} title={campaign.status === "sending" ? "Pause or cancel sending before deleting" : "Delete campaign"} disabled={campaign.status === "sending"} onClick={() => setDeleteTarget(campaign)} className="text-destructive"><Trash2 className="h-3.5 w-3.5" /></Button></div></div>)}</div><AdminPagination page={Math.min(campaignPage, campaignPages)} pageSize={pageSize} total={campaigns.length} label="campaigns" onPageChange={setCampaignPage} /></>}</CardContent></Card>
 
-    {selectedCampaignId && recipientData && <Card><CardHeader><CardTitle className="text-base">Recipient log</CardTitle></CardHeader><CardContent className="space-y-3">{recipientData.rows.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No recipients have been prepared for this campaign.</p> : recipientData.rows.map(row => <div key={row.id} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"><div className="min-w-0"><p className="break-all text-sm font-medium">{row.email}</p>{row.lastError && <p className="mt-1 break-words text-xs text-destructive">{row.lastError}</p>}</div><Badge variant="outline" className="w-fit">{row.status}</Badge><p className="text-xs text-muted-foreground sm:text-right">{row.attempts} attempt{row.attempts === 1 ? "" : "s"}</p></div>)}<AdminPagination page={recipientPage} pageSize={pageSize} total={recipientData.total} label="recipients" onPageChange={setRecipientPage} /></CardContent></Card>}
+    {selectedCampaignId && recipientData && <Card><CardHeader><CardTitle className="text-base">Recipients</CardTitle><p className="text-sm text-muted-foreground">Admins are always excluded. On draft, prepared, or paused campaigns, edit recipients before delivery starts or remove pending, failed, or cancelled recipients. Sent entries remain as delivery history.</p></CardHeader><CardContent className="space-y-3">{recipientEditable && <form className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3 sm:flex-row" onSubmit={event => { event.preventDefault(); if (recipientEmail.trim()) recipientMutation.mutate({ method: "POST", email: recipientEmail.trim() }); }}><Input type="email" value={recipientEmail} onChange={event => setRecipientEmail(event.target.value)} placeholder="Add a recipient email" autoComplete="off" disabled={recipientMutation.isPending} /><Button type="submit" disabled={!recipientEmail.trim() || recipientMutation.isPending}><Plus className="h-4 w-4" />Add recipient</Button></form>}{recipientData.rows.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No active recipients are in this campaign.</p> : recipientData.rows.map(row => { const canEdit = recipientEditable && row.status === "pending" && row.attempts === 0; const canRemove = recipientEditable && ["pending", "failed", "cancelled"].includes(row.status); const editing = editingRecipientId === row.id; return <div key={row.id} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"><div className="min-w-0">{editing ? <div className="flex gap-2"><Input type="email" value={editingRecipientEmail} onChange={event => setEditingRecipientEmail(event.target.value)} autoComplete="off" /><Button size="sm" onClick={() => recipientMutation.mutate({ method: "PATCH", recipientId: row.id, email: editingRecipientEmail.trim() })} disabled={!editingRecipientEmail.trim() || recipientMutation.isPending}>Save</Button><Button size="icon" variant="ghost" aria-label="Cancel recipient edit" onClick={() => { setEditingRecipientId(null); setEditingRecipientEmail(""); }}><X className="h-4 w-4" /></Button></div> : <><p className="break-all text-sm font-medium">{row.email}</p>{row.lastError && <p className="mt-1 break-words text-xs text-destructive">{row.lastError}</p>}</>}</div><Badge variant="outline" className="w-fit">{row.status}</Badge><div className="flex items-center gap-2 sm:justify-end"><p className="text-xs text-muted-foreground">{row.attempts} attempt{row.attempts === 1 ? "" : "s"}</p>{!editing && <>{canEdit && <Button size="icon" variant="ghost" aria-label={`Edit ${row.email}`} title="Edit unstarted recipient" onClick={() => { setEditingRecipientId(row.id); setEditingRecipientEmail(row.email); }}><Pencil className="h-4 w-4" /></Button>}{canRemove && <Button size="icon" variant="ghost" aria-label={`Remove ${row.email}`} title="Remove recipient from this campaign" onClick={() => recipientMutation.mutate({ method: "DELETE", recipientId: row.id })} disabled={recipientMutation.isPending} className="text-destructive"><Trash2 className="h-4 w-4" /></Button>}</>}</div></div>; })}<AdminPagination page={recipientData.page || recipientPage} pageSize={pageSize} total={recipientData.total} label="recipients" onPageChange={setRecipientPage} /></CardContent></Card>}
+
+    <AlertDialog open={Boolean(deleteTarget)} onOpenChange={open => !open && setDeleteTarget(null)}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Delete this campaign?</AlertDialogTitle><AlertDialogDescription>This permanently deletes the campaign and only its recipient log. It does not delete customer accounts, orders, or global unsubscribe choices.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Keep campaign</AlertDialogCancel><AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={event => { event.preventDefault(); if (deleteTarget) { deleteCampaignMutation.mutate(deleteTarget.id); setDeleteTarget(null); } }}>Delete campaign</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
 
     <AlertDialog open={Boolean(startTarget)} onOpenChange={open => !open && setStartTarget(null)}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Start this campaign?</AlertDialogTitle><AlertDialogDescription>This will send to {startTarget?.recipientCount || 0} unique recipient(s), at least {startTarget?.sendDelaySeconds || 0} seconds apart, with a daily limit of {startTarget?.dailyLimit || 0}. Emails already sent cannot be undone.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Review again</AlertDialogCancel><AlertDialogAction onClick={event => { event.preventDefault(); if (startTarget) { actionMutation.mutate({ id: startTarget.id, action: "start" }); setStartTarget(null); } }}>Start gradually</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
   </div>;
