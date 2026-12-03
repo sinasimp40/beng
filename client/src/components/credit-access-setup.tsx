@@ -6,10 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Copy, Download } from "lucide-react";
 
-const APP_NAMES: Record<CreditSetupApp, string> = { "claude-code": "Claude Code", "claude-desktop": "Claude Desktop", codex: "Codex CLI", opencode: "OpenCode", "roo-code": "Roo Code / Cline" };
+const APP_NAMES: Record<CreditSetupApp, string> = { "claude-code": "Claude Code CLI", "claude-desktop": "Claude Desktop", codex: "Codex CLI", opencode: "OpenCode", "roo-code": "Roo Code / Cline" };
 const APP_CONFIG_NOTES: Record<CreditSetupApp, string> = {
-  "claude-code": "Claude Code CLI JSON. Use the installer above or save this file as ~/.claude/settings.json. This is not a Claude Desktop or Codex import file.",
-  "claude-desktop": "Claude Desktop third-party inference import JSON (schema version 2). Download this file and select Import configuration in Claude Desktop. Model discovery is enabled.",
+  "claude-code": "Download this JSON for Claude Desktop and use Import configuration under Configure Third-Party Inference. The CLI installer above writes the separate Claude Code settings and model mappings automatically.",
+  "claude-desktop": "Download this JSON, open Developer → Configure Third-Party Inference in Claude Desktop, then choose Import configuration. Test the connection and apply changes. Model discovery is enabled.",
   codex: "Codex CLI TOML. Use the installer above or save this content as ~/.codex/config.toml. Do not rename it to .json.",
   opencode: "OpenCode JSON. Use the installer above or save this file at the path shown. It is specific to OpenCode.",
   "roo-code": "Manual settings for Roo Code / Cline. Enter these values in the extension settings; this is not an import file.",
@@ -18,6 +18,7 @@ export function CreditAccessSetup({ family, apiKey, catalog, loading, error, cop
   const apps = creditApps(family) as CreditSetupApp[];
   const [selectedApp, setSelectedApp] = useState<CreditSetupApp>(apps[0]);
   const app = apps.includes(selectedApp) ? selectedApp : apps[0];
+  const claudeImport = app === "claude-code" || app === "claude-desktop";
   const [os, setOs] = useState<"powershell" | "cmd" | "bash">("powershell");
   const [selection, setSelection] = useState<Record<string, string>>({});
   const models = (catalog?.models[family] || []).map(model => model.id);
@@ -36,7 +37,7 @@ export function CreditAccessSetup({ family, apiKey, catalog, loading, error, cop
     </CardContent></Card>
     {apiKey && (app === "claude-desktop" || models.length > 0 && !error) && <>
       {setup.installer && <Card><CardHeader><CardTitle>Install and configure {APP_NAMES[app]}</CardTitle><p className="text-sm text-muted-foreground">Requires Node.js and npm. The command installs the application and backs up existing configuration files before replacing them. Run it as your normal user.</p></CardHeader><CardContent className="min-w-0 space-y-4"><div className="flex flex-wrap gap-2">{([['powershell', 'Windows PowerShell'], ['cmd', 'Windows CMD'], ['bash', 'macOS / Linux']] as const).map(([id, label]) => <Button key={id} size="sm" variant={os === id ? "default" : "outline"} onClick={() => setOs(id)}>{label}</Button>)}</div><pre className="max-h-80 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.commands[os]}</pre><Button onClick={() => void copy(setup.commands[os], "Setup command copied")}><Copy className="mr-2 h-4 w-4" />Copy setup command</Button></CardContent></Card>}
-      <Card><CardHeader><CardTitle>{setup.installer ? `${APP_NAMES[app]} configuration` : `Settings for ${APP_NAMES[app]}`}</CardTitle><p className="break-all font-mono text-xs text-muted-foreground">{setup.path}</p><p className="text-sm leading-5 text-muted-foreground">{APP_CONFIG_NOTES[app]}</p></CardHeader><CardContent className="min-w-0 space-y-4"><pre className="max-h-96 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.config}</pre><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copy(setup.config, "Configuration copied")}><Copy className="mr-2 h-4 w-4" />Copy configuration</Button>{setup.downloadFilename && <Button variant="outline" onClick={() => downloadConfig(setup.downloadFilename!, setup.config)}><Download className="mr-2 h-4 w-4" />Download file</Button>}</div><p className="text-sm text-muted-foreground">{setup.after}</p><p className="break-all text-xs text-muted-foreground">OpenAI / Responses: <code>{setup.openAiBaseUrl}</code><br />Anthropic: <code>{setup.anthropicBaseUrl}</code></p></CardContent></Card>
+      <Card><CardHeader><CardTitle>{claudeImport ? "Claude Desktop import JSON" : setup.installer ? `${APP_NAMES[app]} configuration` : `Settings for ${APP_NAMES[app]}`}</CardTitle><p className="break-all font-mono text-xs text-muted-foreground">{setup.path}</p><p className="text-sm leading-5 text-muted-foreground">{APP_CONFIG_NOTES[app]}</p></CardHeader><CardContent className="min-w-0 space-y-4"><pre className="max-h-96 max-w-full overflow-auto rounded-lg bg-muted p-4 text-xs leading-6">{setup.config}</pre><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void copy(setup.config, "Configuration copied")}><Copy className="mr-2 h-4 w-4" />{claudeImport ? "Copy import JSON" : "Copy configuration"}</Button>{setup.downloadFilename && <Button variant="outline" onClick={() => downloadConfig(setup.downloadFilename!, setup.config)}><Download className="mr-2 h-4 w-4" />{claudeImport ? "Download import JSON" : "Download file"}</Button>}</div><p className="text-sm text-muted-foreground">{setup.after}</p><p className="break-all text-xs text-muted-foreground">OpenAI / Responses: <code>{setup.openAiBaseUrl}</code><br />Anthropic: <code>{setup.anthropicBaseUrl}</code></p></CardContent></Card>
     </>}
   </div>;
 }

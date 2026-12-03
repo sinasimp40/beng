@@ -27,7 +27,7 @@ export function accessTimestamp(value?: string | number | null): number | null {
 }
 
 export type CreditSetupApp = "claude-code" | "claude-desktop" | "codex" | "opencode" | "roo-code";
-export const creditApps = (family: CreditFamily): CreditSetupApp[] => family === "claude" ? ["claude-code", "claude-desktop", "opencode", "roo-code"] : ["codex", "opencode", "roo-code"];
+export const creditApps = (family: CreditFamily): CreditSetupApp[] => family === "claude" ? ["claude-desktop", "claude-code", "opencode", "roo-code"] : ["codex", "opencode", "roo-code"];
 export type CreditSetupInput = { origin: string; family: CreditFamily; app: CreditSetupApp; apiKey: string; models: string[]; model: string; opus: string; sonnet: string; haiku: string };
 type SetupFile = { dir: string; file: string; content: string; ifMissing?: boolean };
 
@@ -44,11 +44,14 @@ export function buildCreditSetup(input: CreditSetupInput) {
   const model = choose(input.model), opus = choose(input.opus), sonnet = choose(input.sonnet), haiku = choose(input.haiku);
   const apiKey = input.apiKey.trim() || "sk-YOUR_KEY";
   const openAiBaseUrl = `${origin}/credit/v1`, anthropicBaseUrl = `${origin}/credit/anthropic`;
+  const claudeImport = input.app === "claude-code" || input.app === "claude-desktop";
   let pkg = "", files: SetupFile[] = [], config = "", after = "";
   if (input.app === "claude-code") {
     pkg = "@anthropic-ai/claude-code";
-    config = JSON.stringify({ env: { ANTHROPIC_BASE_URL: anthropicBaseUrl, ANTHROPIC_AUTH_TOKEN: apiKey, API_TIMEOUT_MS: "3000000", ANTHROPIC_DEFAULT_OPUS_MODEL: opus, ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet, ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" }, model: "opus" }, null, 2);
-    files = [{ dir: ".claude", file: "settings.json", content: config }, { dir: "", file: ".claude.json", content: '{"hasCompletedOnboarding":true}', ifMissing: true }];
+    // The public JSON is a Desktop import; the CLI installer writes its own settings.
+    config = buildClaudeDesktopConfig(anthropicBaseUrl, apiKey);
+    const cliSettings = JSON.stringify({ env: { ANTHROPIC_BASE_URL: anthropicBaseUrl, ANTHROPIC_AUTH_TOKEN: apiKey, API_TIMEOUT_MS: "3000000", ANTHROPIC_DEFAULT_OPUS_MODEL: opus, ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet, ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1" }, model: "opus" }, null, 2);
+    files = [{ dir: ".claude", file: "settings.json", content: cliSettings }, { dir: "", file: ".claude.json", content: '{"hasCompletedOnboarding":true}', ifMissing: true }];
     after = "Open a new terminal and run claude.";
   } else if (input.app === "claude-desktop") {
     config = buildClaudeDesktopConfig(anthropicBaseUrl, apiKey);
@@ -97,7 +100,7 @@ export function buildCreditSetup(input: CreditSetupInput) {
     win.push(`node -e "const fs=require('fs'),p=require('path'),os=require('os');for(const f of JSON.parse(Buffer.from('${plan}','base64').toString('utf8'))){const v=p.join(os.homedir(),f.dir,f.file);fs.mkdirSync(p.dirname(v),{recursive:true});if(f.ifMissing&&fs.existsSync(v))continue;if(fs.existsSync(v))fs.copyFileSync(v,v+'.bak');fs.writeFileSync(v,f.content,{mode:384});}"`, "if errorlevel 1 exit /b 1");
   }
   ps.push(`Write-Host ${psQuote(after)}`); sh.push(`printf '%s\\n' ${shQuote(after)}`); win.push(`echo ${after}`);
-  return { config, downloadFilename: input.app === "claude-desktop" ? "buybit-claude-desktop.json" : files[0]?.file, path: input.app === "claude-desktop" ? "Claude Desktop → Import configuration" : files[0] ? `~/${[files[0].dir, files[0].file].filter(Boolean).join("/")}` : "Application settings", after, commands: { powershell: ps.join("\n"), bash: sh.join("\n"), cmd: win.join("\r\n") }, installer: Boolean(pkg), openAiBaseUrl, anthropicBaseUrl };
+  return { config, downloadFilename: claudeImport ? "buybit-claude-desktop.json" : files[0]?.file, path: claudeImport ? "Claude Desktop → Configure Third-Party Inference → Import configuration" : files[0] ? `~/${[files[0].dir, files[0].file].filter(Boolean).join("/")}` : "Application settings", after, commands: { powershell: ps.join("\n"), bash: sh.join("\n"), cmd: win.join("\r\n") }, installer: Boolean(pkg), openAiBaseUrl, anthropicBaseUrl };
 }
 
 // Browser and Node compatible UTF-8/base64 encoding, including non-ASCII keys.

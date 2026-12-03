@@ -5,7 +5,6 @@ export function buildClaudeDesktopConfig(baseUrl: string, apiKey: string): strin
     throw new Error('Invalid Claude Desktop gateway URL');
   }
   return JSON.stringify({
-    $schemaVersion: 2,
     inference: {
       provider: 'gateway',
       baseUrl: url.toString().replace(/\/$/, ''),

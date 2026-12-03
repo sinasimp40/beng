@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildCreditSetup } from "@shared/credit-access";
+import { buildCreditSetup, creditApps } from "@shared/credit-access";
 import { buildClaudeDesktopConfig } from "@shared/claude-desktop";
 import { checkAccessProviders } from "./access-key-detection";
 import { creditGatewayPath, isMiraiSubCode, MIRAI_SUB_CODE_PATTERN, normalizeCreditHistory, parseMiraiSubHistory } from "./miraisub";
@@ -100,31 +100,69 @@ describe("Credit request history normalization", () => {
 });
 
 
-describe("Claude Desktop gateway import", () => {
-  it("creates the documented schema version 2 configuration", () => {
-    const config = JSON.parse(buildClaudeDesktopConfig("https://buybit.cloud/credit/anthropic", "sk-test-key"));
-    assert.deepEqual(config, {
-      $schemaVersion: 2,
-      inference: { provider: "gateway", baseUrl: "https://buybit.cloud/credit/anthropic", credential: { kind: "static", apiKey: "sk-test-key" } },
-      hasCompletedOnboarding: true,
-      models: { discoveryEnabled: true },
+describe("Claude gateway import", () => {
+  for (const baseUrl of ["https://buybit.cloud/anthropic", "https://buybit.cloud/credit/anthropic"]) {
+    it(`matches the requested import format for ${new URL(baseUrl).pathname}`, () => {
+      assert.deepEqual(JSON.parse(buildClaudeDesktopConfig(baseUrl, "  sk-test-key  ")), {
+        inference: { provider: "gateway", baseUrl, credential: { kind: "static", apiKey: "sk-test-key" } },
+        hasCompletedOnboarding: true,
+        models: { discoveryEnabled: true },
+      });
     });
-  });
+  }
 
-  it("uses the token endpoint and follows a changed site domain", () => {
-    const config = JSON.parse(buildClaudeDesktopConfig("https://new-domain.example/anthropic", "sk-test-key"));
+  it("uses the token endpoint on a changed site domain", () => {
+    const config = JSON.parse(buildClaudeDesktopConfig("https://new-domain.example/anthropic/", "sk-test-key"));
     assert.equal(config.inference.baseUrl, "https://new-domain.example/anthropic");
     assert.equal(config.models.discoveryEnabled, true);
     assert.equal(config.hasCompletedOnboarding, true);
     assert.equal(config.env, undefined);
   });
 
-  it("offers Claude Desktop only for Claude credit access", () => {
-    const setup = buildCreditSetup({ origin: "https://buybit.cloud", family: "claude", app: "claude-desktop", apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] });
-    assert.equal(setup.downloadFilename, "buybit-claude-desktop.json");
-    assert.equal(JSON.parse(setup.config).$schemaVersion, 2);
-    assert.equal(setup.installer, false);
-    assert.throws(() => buildCreditSetup({ origin: "https://buybit.cloud", family: "gpt", app: "claude-desktop", apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] }));
+  it("exports import JSON for both Claude application choices on credit access", () => {
+    for (const origin of ["https://buybit.cloud", "https://new-domain.example"]) {
+      for (const app of ["claude-desktop", "claude-code"] as const) {
+        const setup = buildCreditSetup({ origin, family: "claude", app, apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] });
+        assert.deepEqual(JSON.parse(setup.config), {
+          inference: { provider: "gateway", baseUrl: `${origin}/credit/anthropic`, credential: { kind: "static", apiKey: "sk-test-key" } },
+          hasCompletedOnboarding: true,
+          models: { discoveryEnabled: true },
+        });
+        assert.equal(setup.downloadFilename, "buybit-claude-desktop.json");
+        assert.match(setup.path, /Import configuration/);
+        assert.equal(setup.installer, app === "claude-code");
+      }
+    }
+  });
+
+  it("keeps valid CLI settings in the PowerShell, bash, and CMD installers", () => {
+    const setup = buildCreditSetup({ origin: "https://buybit.cloud", family: "claude", app: "claude-code", apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] });
+    const decode = (value: string) => JSON.parse(Buffer.from(value, "base64").toString("utf8"));
+    const powershellFiles = [...setup.commands.powershell.matchAll(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/g)].map(match => decode(match[1]));
+    const bashFiles = [...setup.commands.bash.matchAll(/"\$f" '([A-Za-z0-9+/=]+)'/g)].map(match => decode(match[1]));
+    const cmdPlanMatch = setup.commands.cmd.match(/for\(const f of JSON\.parse\(Buffer\.from\('([A-Za-z0-9+/=]+)'/);
+    assert.ok(cmdPlanMatch, "CMD installer must include its file plan");
+    const cmdPlan = decode(cmdPlanMatch[1]) as { dir: string; file: string; content: string }[];
+    assert.deepEqual(cmdPlan.map(file => [file.dir, file.file]), [[".claude", "settings.json"], ["", ".claude.json"]]);
+    const cmdFiles = cmdPlan.map(file => JSON.parse(file.content));
+    for (const files of [powershellFiles, bashFiles, cmdFiles]) {
+      assert.equal(files.length, 2);
+      assert.equal(files[0].env.ANTHROPIC_BASE_URL, "https://buybit.cloud/credit/anthropic");
+      assert.equal(files[0].env.ANTHROPIC_AUTH_TOKEN, "sk-test-key");
+      assert.equal(files[0].env.ANTHROPIC_DEFAULT_OPUS_MODEL, models[0]);
+      assert.equal(files[0].env.ANTHROPIC_DEFAULT_SONNET_MODEL, models[1]);
+      assert.equal(files[0].env.ANTHROPIC_DEFAULT_HAIKU_MODEL, models[2]);
+      assert.equal(files[0].inference, undefined);
+      assert.deepEqual(files[1], { hasCompletedOnboarding: true });
+    }
+  });
+
+  it("defaults Claude credit access to the import option and excludes GPT plans", () => {
+    assert.equal(creditApps("claude")[0], "claude-desktop");
+    for (const app of ["claude-desktop", "claude-code"] as const) {
+      assert.equal(creditApps("gpt").includes(app), false);
+      assert.throws(() => buildCreditSetup({ origin: "https://buybit.cloud", family: "gpt", app, apiKey: "sk-test-key", models, model: models[0], opus: models[0], sonnet: models[1], haiku: models[2] }));
+    }
   });
 });
 
