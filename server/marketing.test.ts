@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
-const { marketingEmailBlockReason, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards } = await import("./services/marketingService");
+const { marketingEmailBlockReason, EDITABLE_MARKETING_STATUSES, MANAGEABLE_MARKETING_RECIPIENT_STATUSES, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards } = await import("./services/marketingService");
 
 describe("marketing product imagery", () => {
   it("makes locally hosted uploads absolute for email clients", () => {
@@ -54,5 +54,18 @@ describe("marketing recipient safeguards", () => {
   it("allows audience cleanup while preserving sent and in-flight delivery records", () => {
     for (const status of ["pending", "failed", "cancelled"]) assert.equal(marketingRecipientCanBeRemoved(status), true);
     for (const status of ["sent", "sending", "removed", "unknown"]) assert.equal(marketingRecipientCanBeRemoved(status), false);
+  });
+});
+
+
+describe("marketing campaign status permissions", () => {
+  it("allows cleanup of cancelled and failed campaigns without allowing a rebuild", () => {
+    for (const status of ["draft", "prepared", "paused", "cancelled", "failed"]) {
+      assert.equal(MANAGEABLE_MARKETING_RECIPIENT_STATUSES.includes(status as any), true);
+    }
+    for (const status of ["cancelled", "failed", "sending", "completed"]) {
+      assert.equal(EDITABLE_MARKETING_STATUSES.includes(status as any), false);
+    }
+    assert.equal(MANAGEABLE_MARKETING_RECIPIENT_STATUSES.includes("sending" as any), false);
   });
 });

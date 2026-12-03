@@ -172,7 +172,11 @@ export class MarketingActionError extends Error {
 
 type MarketingTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type AudienceUser = { email: string; banned: number; role: string };
+// Rebuilding an audience is deliberately limited to campaigns that could later be
+// started. Managing an existing recipient log is broader: a cancelled/failed
+// campaign must be cleanable without making it sendable again.
 export const EDITABLE_MARKETING_STATUSES = ["draft", "prepared", "paused"] as const;
+export const MANAGEABLE_MARKETING_RECIPIENT_STATUSES = ["draft", "prepared", "paused", "cancelled", "failed"] as const;
 export const REMOVABLE_MARKETING_RECIPIENT_STATUSES = ["pending", "failed", "cancelled"] as const;
 
 export function marketingRecipientCanBeRemoved(status: string): boolean {
@@ -195,11 +199,22 @@ async function lockedMarketingCampaign(tx: MarketingTransaction, id: string): Pr
   return campaign;
 }
 
-async function assertAudienceEditable(tx: MarketingTransaction, campaign: MarketingCampaign): Promise<void> {
-  if (!(EDITABLE_MARKETING_STATUSES as readonly string[]).includes(campaign.status)) throw new MarketingActionError("Recipients can be changed on draft, prepared, or paused campaigns. Pause sending first.", 409);
+async function assertNoMarketingDeliveryInFlight(tx: MarketingTransaction, campaign: MarketingCampaign): Promise<void> {
   const [inFlight] = await tx.select({ id: marketingRecipients.id }).from(marketingRecipients)
     .where(and(eq(marketingRecipients.campaignId, campaign.id), eq(marketingRecipients.status, "sending"))).limit(1);
   if (inFlight) throw new MarketingActionError("An email is still being delivered. Wait for it to finish before changing recipients.", 409);
+}
+
+async function assertAudienceEditable(tx: MarketingTransaction, campaign: MarketingCampaign): Promise<void> {
+  if (!(EDITABLE_MARKETING_STATUSES as readonly string[]).includes(campaign.status)) throw new MarketingActionError("Recipients can be rebuilt only on draft, prepared, or paused campaigns. Pause sending first.", 409);
+  await assertNoMarketingDeliveryInFlight(tx, campaign);
+}
+
+async function assertRecipientsManageable(tx: MarketingTransaction, campaign: MarketingCampaign): Promise<void> {
+  if (!(MANAGEABLE_MARKETING_RECIPIENT_STATUSES as readonly string[]).includes(campaign.status)) {
+    throw new MarketingActionError("Recipients can be changed on draft, prepared, paused, cancelled, or failed campaigns. Pause sending first.", 409);
+  }
+  await assertNoMarketingDeliveryInFlight(tx, campaign);
 }
 
 async function recipientBlockReason(database: Pick<MarketingTransaction, "select">, email: string, adminEmail?: string | null): Promise<string | null> {
@@ -268,7 +283,7 @@ export async function saveMarketingRecipient(campaignId: string, rawEmail: strin
   if (!email) throw new MarketingActionError("Enter a valid email address");
   return db.transaction(async tx => {
     const campaign = await lockedMarketingCampaign(tx, campaignId);
-    await assertAudienceEditable(tx, campaign);
+    await assertRecipientsManageable(tx, campaign);
     const reason = await recipientBlockReason(tx, email, campaign.createdByEmail);
     if (reason) throw new MarketingActionError(reason);
     let previous: MarketingRecipient | undefined;
@@ -296,7 +311,7 @@ export async function saveMarketingRecipient(campaignId: string, rawEmail: strin
 export async function removeMarketingRecipient(campaignId: string, recipientId: string): Promise<void> {
   await db.transaction(async tx => {
     const campaign = await lockedMarketingCampaign(tx, campaignId);
-    await assertAudienceEditable(tx, campaign);
+    await assertRecipientsManageable(tx, campaign);
     const [recipient] = await tx.select().from(marketingRecipients).where(and(eq(marketingRecipients.id, recipientId), eq(marketingRecipients.campaignId, campaignId)));
     if (!recipient) throw new MarketingActionError("Recipient not found", 404);
     if (!marketingRecipientCanBeRemoved(recipient.status)) throw new MarketingActionError("Sent recipients are kept as delivery history. Pending, failed, or cancelled recipients can be removed.", 409);
