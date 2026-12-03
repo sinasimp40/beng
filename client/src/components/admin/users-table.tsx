@@ -13,7 +13,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useOrderUpdates } from "@/hooks/use-order-updates";
 import { Search, Users, Eye, Package, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import type { Order, SafeUser } from "@shared/schema";
+import type { Order, SafeUser, AdminUserDetails } from "@shared/schema";
 import { AdminPagination } from "@/components/admin/admin-pagination";
 
 interface AdminUser {
@@ -21,6 +21,8 @@ interface AdminUser {
   orderCount: number;
   totalSpent: number;
   lastOrder: string;
+  ipAddress?: string | null;
+  country?: string | null;
 }
 
 export function UsersTable() {
@@ -46,7 +48,7 @@ export function UsersTable() {
     refetchInterval: 3000,
   });
 
-  const { data: registeredUsers = [] } = useQuery<SafeUser[]>({
+  const { data: registeredUsers = [] } = useQuery<AdminUserDetails[]>({
     queryKey: ["/api/admin/registered-users"],
     queryFn: async () => {
       const res = await fetch("/api/admin/registered-users", {
@@ -137,7 +139,7 @@ export function UsersTable() {
     onError: (e: Error) => toast({ title: "Adjustment failed", description: e.message, variant: "destructive" }),
   });
 
-  const getRegisteredUser = (email: string): SafeUser | undefined => {
+  const getRegisteredUser = (email: string): AdminUserDetails | undefined => {
     return registeredUsers.find(u => u.email === email);
   };
 
@@ -365,13 +367,14 @@ export function UsersTable() {
           </Card>
         ) : (
           visibleUsers.map((user) => {
-            const registeredUser = getRegisteredUser(user.email);
+            const registeredUser = getRegisteredUser(user.email) as AdminUserDetails | undefined;
             return (
               <Card key={user.email} data-testid={`card-user-${user.email}`}>
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <p className="font-medium text-sm truncate">{user.email}</p>
+                      <p className="mt-1 break-all text-xs text-muted-foreground">IP: {registeredUser?.role === "admin" ? "—" : registeredUser?.ipAddress || user.ipAddress || "—"} · Country: {registeredUser?.role === "admin" ? "—" : registeredUser?.country || user.country || "—"}</p>
                       <div className="flex items-center gap-2 mt-1">
                         {registeredUser ? (
                           registeredUser.banned === 1 ? (
@@ -491,10 +494,10 @@ export function UsersTable() {
                 </tr>
               ) : (
                 visibleUsers.map((user) => {
-                  const registeredUser = getRegisteredUser(user.email);
+                  const registeredUser = getRegisteredUser(user.email) as AdminUserDetails | undefined;
                   return (
                     <tr key={user.email} className="border-b border-border last:border-0" data-testid={`row-user-${user.email}`}>
-                      <td className="truncate p-4 font-medium" title={user.email}>{user.email}</td>
+                      <td className="p-4 font-medium min-w-0" title={user.email}><p className="break-all">{user.email}</p><p className="mt-1 break-all text-xs font-normal text-muted-foreground">IP: {registeredUser?.role === "admin" ? "—" : registeredUser?.ipAddress || user.ipAddress || "—"}<br />Country: {registeredUser?.role === "admin" ? "—" : registeredUser?.country || user.country || "—"}</p></td>
                       <td className="p-4">
                         {registeredUser ? (
                           registeredUser.banned === 1 ? (

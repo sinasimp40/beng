@@ -6,7 +6,8 @@ import { createServer } from "http";
 import { storage } from "./storage";
 import { emailService } from "./email";
 import { initializeEncryption } from "./services/databaseBackupService";
-import { removePersistentIpTracking } from "./services/privacyCleanup";
+import { initializeVisitorTracking } from "./services/privacyCleanup";
+import { isTrustedProxy } from "./visitor-tracking";
 import { setupSecurity } from "./security";
 import { ensureUploadDir, getUploadDir } from "./imageStorage";
 
@@ -23,10 +24,8 @@ const app = express();
 void ensureUploadDir();
 app.use("/uploads", express.static(getUploadDir(), { maxAge: "7d", immutable: false }));
 
-// Trust ONLY the first hop (Replit / Nginx). Setting this to `true` would
-// trust any client-supplied X-Forwarded-For header, letting attackers spoof
-// their IP and bypass the rate limiter / brute-force lockouts on /api/auth/*.
-app.set('trust proxy', 1);
+// Trust the local Nginx hop and verified Cloudflare edge networks only.
+app.set("trust proxy", isTrustedProxy);
 
 setupSecurity(app);
 
@@ -249,15 +248,15 @@ app.use((req, res, next) => {
   try {
     console.log("[Startup] Initializing server...");
 
+    console.log("[Startup] Initializing customer visitor tracking...");
+    await initializeVisitorTracking();
+
     console.log("[Startup] Loading settings from database...");
     await initializeSettings();
     
     console.log("[Startup] Initializing encryption...");
     await initializeEncryption();
 
-    console.log("[Startup] Removing stored IP tracking...");
-    await removePersistentIpTracking();
-    
     console.log("[Startup] Registering routes...");
     await registerRoutes(httpServer, app);
 

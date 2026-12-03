@@ -47,6 +47,7 @@ export function useProductUpdates() {
         // The public endpoint applies enabled and parent/variant rules. Refetch
         // instead of mutating the cached array so those rules remain canonical.
         queryClient.invalidateQueries({ queryKey: ["/api/products"], exact: true });
+        queryClient.invalidateQueries({ queryKey: ["/api/products?admin=true"], exact: true });
         if (productData.product?.id) {
           queryClient.invalidateQueries({ queryKey: ["/api/products", productData.product.id] });
         }
@@ -71,6 +72,7 @@ export function useProductUpdates() {
         // Events may have been missed while disconnected or while the tab was
         // suspended, so reconcile immediately with the server.
         queryClient.invalidateQueries({ queryKey: ["/api/products"], exact: true });
+        queryClient.invalidateQueries({ queryKey: ["/api/products?admin=true"], exact: true });
       };
       
       ws.onmessage = handleMessage;

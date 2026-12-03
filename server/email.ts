@@ -123,6 +123,7 @@ class EmailService {
     themeRgba02: string;
   }): { subject: string; htmlContent: string } {
     const subject = `Order Confirmed - ${params.orderId}`;
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
     const tc = params.themeColor;
     const tr = params.themeRgba02;
     
@@ -161,7 +162,7 @@ class EmailService {
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                       <tr>
                         <td style="color: #6b7280; font-size: 14px;">Order ID</td>
-                        <td align="right" style="color: ${tc}; font-family: monospace; font-size: 12px;">${params.orderId}</td>
+                        <td align="right" style="color: ${tc}; font-family: monospace; font-size: 12px;">${escapeHtml(params.orderId)}</td>
                       </tr>
                     </table>
                   </td>
@@ -176,7 +177,7 @@ class EmailService {
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                       <tr>
                         <td style="color: #6b7280; font-size: 14px;">Product</td>
-                        <td align="right" style="color: #ffffff; font-weight: 500; font-size: 14px; max-width: 180px;">${params.productName}</td>
+                        <td align="right" style="color: #ffffff; font-weight: 500; font-size: 14px; max-width: 180px;">${escapeHtml(params.productName)}</td>
                       </tr>
                     </table>
                   </td>
@@ -202,7 +203,7 @@ class EmailService {
                   <td style="padding: 20px;">
                     <p style="margin: 0 0 12px 0; color: #6b7280; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Your Item</p>
                     <div style="background-color: rgba(0, 0, 0, 0.5); border: 1px solid ${tr}; border-radius: 8px; padding: 16px;">
-                      <code style="color: ${tc}; font-family: 'Courier New', monospace; font-size: 13px; word-break: break-all; line-height: 1.5;">${params.stockItem}</code>
+                      <code style="color: ${tc}; font-family: 'Courier New', monospace; font-size: 13px; word-break: break-all; line-height: 1.5;">${escapeHtml(params.stockItem)}</code>
                     </div>
                   </td>
                 </tr>

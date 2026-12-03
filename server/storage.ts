@@ -39,11 +39,12 @@ export interface IStorage {
   // Users
   getUser(id: string): Promise<User | undefined>;
   getUserByEmail(email: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
-  updateUser(id: string, updates: Partial<InsertUser>): Promise<User | undefined>;
+  createUser(user: InsertUser & Partial<Pick<User, "ipAddress" | "country" | "lastSeenAt">>): Promise<User>;
+  updateUser(id: string, updates: Partial<InsertUser> & Partial<Pick<User, "ipAddress" | "country" | "lastSeenAt">>): Promise<User | undefined>;
   deleteUser(id: string): Promise<boolean>;
   getAllUsers(): Promise<User[]>;
   getOrdersByEmail(email: string): Promise<Order[]>;
+  getOrdersByUserId(userId: string): Promise<Order[]>;
   deleteOrdersByEmail(email: string): Promise<number>;
 
   // Products
@@ -57,6 +58,7 @@ export interface IStorage {
   getAllOrders(): Promise<Order[]>;
   getOrder(id: string): Promise<Order | undefined>;
   getOrderByOrderId(orderId: string): Promise<Order | undefined>;
+  getOrderByPaymentId(paymentId: string): Promise<Order | undefined>;
   createOrder(order: InsertOrder): Promise<Order>;
   createOrderWithItems(order: InsertOrder, items: InsertOrderItem[]): Promise<Order>;
   attachPaymentToOrder(orderId: string, payment: Partial<InsertOrder>): Promise<Order | undefined>;
@@ -119,12 +121,12 @@ export class DatabaseStorage implements IStorage {
     return user || undefined;
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
+  async createUser(insertUser: InsertUser & Partial<Pick<User, "ipAddress" | "country" | "lastSeenAt">>): Promise<User> {
     const [user] = await db.insert(users).values(insertUser).returning();
     return user;
   }
 
-  async updateUser(id: string, updates: Partial<InsertUser>): Promise<User | undefined> {
+  async updateUser(id: string, updates: Partial<InsertUser> & Partial<Pick<User, "ipAddress" | "country" | "lastSeenAt">>): Promise<User | undefined> {
     const [user] = await db.update(users).set(updates).where(eq(users.id, id)).returning();
     return user || undefined;
   }
@@ -140,6 +142,10 @@ export class DatabaseStorage implements IStorage {
 
   async getOrdersByEmail(email: string): Promise<Order[]> {
     return await db.select().from(orders).where(eq(orders.email, email)).orderBy(desc(orders.createdAt));
+  }
+
+  async getOrdersByUserId(userId: string): Promise<Order[]> {
+    return await db.select().from(orders).where(eq(orders.userId, userId)).orderBy(desc(orders.createdAt));
   }
 
   async deleteOrdersByEmail(email: string): Promise<number> {
@@ -186,6 +192,11 @@ export class DatabaseStorage implements IStorage {
 
   async getOrderByOrderId(orderId: string): Promise<Order | undefined> {
     const [order] = await db.select().from(orders).where(eq(orders.orderId, orderId));
+    return order || undefined;
+  }
+
+  async getOrderByPaymentId(paymentId: string): Promise<Order | undefined> {
+    const [order] = await db.select().from(orders).where(eq(orders.paymentId, paymentId));
     return order || undefined;
   }
 

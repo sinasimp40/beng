@@ -295,6 +295,11 @@ export function OrdersTable({ orders, isLoading }: OrdersTableProps) {
                       </div>
                     </div>
 
+                    <div className="flex min-w-0 flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+                      <span className="break-all">Customer IP: {order.ipAddress || "—"}</span>
+                      <span>Country: {order.country || "—"}</span>
+                    </div>
+
                     <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Delivery</span>

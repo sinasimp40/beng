@@ -513,6 +513,7 @@ export class CreditStorage {
     userId: string;
     lines: CreditPurchaseLine[];
     idempotencyKey?: string;
+    visitor?: { ipAddress: string | null; country: string | null };
   }): Promise<{ order: Order; transaction: CreditTransaction; user: User; productIds: string[] }> {
     return db.transaction(async tx => {
       if (!params.idempotencyKey) {
@@ -609,6 +610,7 @@ export class CreditStorage {
         status: "fulfilling",
         paymentId: `credit-${params.orderId}`,
         email: lockedUser.email,
+        ...(lockedUser.role === "admin" ? { ipAddress: null, country: null } : params.visitor),
         createdAt: new Date().toISOString(),
         sentStock: deliveredSections.join("\n\n"),
         deliveryStatus: "pending",

@@ -4,6 +4,7 @@ import type { BackupProgress, DatabaseExport } from "@shared/schema";
 import { WebSocket } from "ws";
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
+import { adminTrackingPredicate, sanitizeTracking } from "../visitor-tracking";
 
 const TABLES = [
   { name: 'users', table: users },
@@ -38,13 +39,6 @@ function describeImportError(error: any): string {
   if (code === '22P02') return 'A value has an invalid format';
   if (code) return `Database rejected this row (error ${code})`;
   return 'This row could not be imported; check the server log for details';
-}
-
-function withoutIpAddress(row: Record<string, unknown>): Record<string, unknown> {
-  const sanitized = { ...row };
-  delete sanitized.ipAddress;
-  delete sanitized.ip_address;
-  return sanitized;
 }
 
 function sanitizeSettingValue(key: string, value: string): string {
@@ -92,9 +86,12 @@ async function getEncryptionKey(): Promise<string> {
   
   const newKey = crypto.randomBytes(32).toString('hex');
   await db.insert(settings).values({ key: "encryption_key", value: newKey }).onConflictDoNothing();
-  cachedEncryptionKey = newKey;
-  console.log("Generated and stored new encryption key in database");
-  return newKey;
+  // Another worker may have won the insert; every process must use the stored key.
+  const [stored] = await db.select().from(settings).where(eq(settings.key, "encryption_key"));
+  if (!stored?.value) throw new Error("Encryption key could not be initialized");
+  cachedEncryptionKey = stored.value;
+  console.log("Initialized encryption key from database");
+  return stored.value;
 }
 
 function getEncryptionKeySync(): string {
@@ -110,6 +107,12 @@ function getEncryptionKeySync(): string {
 
 export async function initializeEncryption(): Promise<void> {
   await getEncryptionKey();
+}
+
+export async function getApplicationSigningKey(purpose: string): Promise<Buffer> {
+  const key = Buffer.from(await getEncryptionKey(), "hex");
+  if (key.length !== 32) throw new Error("Invalid application encryption key");
+  return crypto.createHmac("sha256", key).update("buybit-signing:" + purpose).digest();
 }
 
 export function encryptToken(token: string): string {
@@ -224,6 +227,7 @@ export async function exportDatabase(
 
   const { total: totalRows, perTable: rowCounts } = await countAllRows();
   let processedRows = 0;
+  const isAdministrator = adminTrackingPredicate(await db.select().from(users));
 
   for (const { name, table } of TABLES) {
     const tableRowCount = rowCounts[name] || 0;
@@ -241,8 +245,8 @@ export async function exportDatabase(
       
       // For settings table, decrypt sensitive values so they can be re-encrypted on import
       let processedData = rows as Record<string, unknown>[];
-      if (name === 'orders') {
-        processedData = rows.map(row => withoutIpAddress(row as Record<string, unknown>));
+      if (name === 'orders' || name === 'users') {
+        processedData = rows.map(row => sanitizeTracking(row as Record<string, unknown>, isAdministrator(row as any)));
       }
       if (name === 'settings') {
         processedData = rows.map((row: any) => {
@@ -361,6 +365,10 @@ export async function importDatabase(
       .map((row: any) => row.userId)
       .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0),
   );
+  const isAdministrator = adminTrackingPredicate([
+    ...await db.select().from(users),
+    ...(importData.tables.users?.data || []),
+  ]);
   const userIdMap = new Map<string, string>();
   for (const importedUser of (importData.tables.users?.data || []) as Array<{ id: string; email: string; creditBalanceCents?: number }>) {
     const [existingUser] = await db.select().from(users).where(eq(users.email, importedUser.email));
@@ -483,11 +491,13 @@ export async function importDatabase(
             }
           } else if (tableName === 'users') {
             // Users table - check by email (unique) and upsert
-            const userRow = row as { id: string; email: string; password: string; role: string; banned: number; createdAt: string };
+            const userRow = sanitizeTracking(row, isAdministrator(row));
+            const tracking = { ipAddress: userRow.ipAddress, country: userRow.country, lastSeenAt: isAdministrator(row) ? null : row.lastSeenAt ?? null };
             const existing = await db.select().from(users).where(eq(users.email, userRow.email));
             if (existing.length > 0) {
               // Update existing user (except password if they want to keep existing)
               await db.update(users).set({
+                ...tracking,
                 password: userRow.password,
                 role: userRow.role,
                 banned: userRow.banned,
@@ -498,6 +508,7 @@ export async function importDatabase(
               await db.insert(users).values({
                 id: userRow.id,
                 email: userRow.email,
+                ...tracking,
                 password: userRow.password,
                 role: userRow.role,
                 banned: userRow.banned,
@@ -529,12 +540,12 @@ export async function importDatabase(
             }
           } else if (tableName === 'orders') {
             // Orders table - check by id and upsert
-            const orderRow = row as any;
-            delete orderRow.ipAddress;
-            delete orderRow.ip_address;
+            const orderRow = sanitizeTracking(row, isAdministrator(row));
             const existing = await db.select().from(orders).where(eq(orders.id, orderRow.id));
             if (existing.length > 0) {
               await db.update(orders).set({
+                ipAddress: orderRow.ipAddress,
+                country: orderRow.country,
                 orderId: orderRow.orderId,
                 userId: orderRow.userId || null,
                 productId: orderRow.productId,

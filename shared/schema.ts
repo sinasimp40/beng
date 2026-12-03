@@ -10,6 +10,9 @@ export const users = pgTable("users", {
   role: text("role").notNull().default("user"),
   banned: integer("banned").notNull().default(0),
   creditBalanceCents: integer("credit_balance_cents").notNull().default(0),
+  ipAddress: text("ip_address"),
+  country: text("country"),
+  lastSeenAt: text("last_seen_at"),
   createdAt: text("created_at").notNull().default(sql`now()`),
 });
 
@@ -49,7 +52,8 @@ export const adminUpdateUserSchema = z.object({
 
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;
-export type SafeUser = Omit<User, "password">;
+export type SafeUser = Omit<User, "password" | "ipAddress" | "country" | "lastSeenAt">;
+export type AdminUserDetails = SafeUser & Pick<User, "ipAddress" | "country" | "lastSeenAt">;
 
 // Categories available for products
 export const CATEGORIES = [
@@ -320,6 +324,8 @@ export const orders = pgTable("orders", {
   payCurrency: text("pay_currency"),
   payAmount: real("pay_amount"),
   email: text("email"),
+  ipAddress: text("ip_address"),
+  country: text("country"),
   createdAt: text("created_at").notNull().default(sql`now()`),
   sentStock: text("sent_stock"),
   deliveryStatus: text("delivery_status").notNull().default("pending"),

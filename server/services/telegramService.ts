@@ -29,6 +29,9 @@ export async function sendOrderNotification(
       message += `📧 Email: ${order.email}\n`;
     }
     
+    if (order.ipAddress) message += `🌐 IP: ${order.ipAddress}\n`;
+    if (order.country) message += `📍 Country: ${order.country}\n`;
+
     if (order.payCurrency) {
       message += `💎 Crypto: ${order.payCurrency.toUpperCase()}\n`;
     }
@@ -48,8 +51,8 @@ export async function sendOrderNotification(
       body: JSON.stringify({
         chat_id: channelId,
         text: message,
-        parse_mode: 'HTML',
       }),
+      signal: AbortSignal.timeout(20_000),
     });
 
     const data = await response.json() as TelegramResponse;

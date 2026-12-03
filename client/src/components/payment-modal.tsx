@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { SiBitcoin, SiEthereum, SiLitecoin, SiDogecoin, SiMonero, SiRipple, SiBinance, SiSolana } from "react-icons/si";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, getAuthHeaders } from "@/lib/queryClient";
 import { useCryptoMinimums } from "@/hooks/use-crypto-minimums";
 import QRCode from "react-qr-code";
 import { eligibleCurrencies, minimumRejectionKey } from "@/components/crypto-availability";
@@ -135,7 +135,8 @@ export function PaymentModal({
   existingOrder,
   cartItems = [],
 }: PaymentModalProps) {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
+  const paymentAccessTokenRef = useRef<string | null>(null);
   const [email, setEmail] = useState("");
   const [selectedCrypto, setSelectedCrypto] = useState<CryptoOption>("btc");
   const [selectedUsdtNetwork, setSelectedUsdtNetwork] = useState<PaymentCurrency | null>(null);
@@ -207,6 +208,7 @@ export function PaymentModal({
         setStep("awaiting_payment");
       }
     } else if (open && !existingOrder) {
+      paymentAccessTokenRef.current = null;
       creditOperationRef.current = null;
       setStep("form");
       setPaymentData(null);
@@ -278,7 +280,9 @@ export function PaymentModal({
       // Poll a few times to allow backend to process and send stock
       for (let i = 0; i < 5; i++) {
         await new Promise(resolve => setTimeout(resolve, 1000));
-        const response = await fetch(`/api/orders/${encodeURIComponent(orderIdToFetch)}`);
+        const response = await fetch(`/api/orders/${encodeURIComponent(orderIdToFetch)}`, {
+          headers: { ...getAuthHeaders(), ...(paymentAccessTokenRef.current ? { "X-Payment-Access-Token": paymentAccessTokenRef.current } : {}) },
+        });
         if (response.ok) {
           const data = await response.json();
           // Handle both wrapped { order: {...} } and direct order response
@@ -330,7 +334,9 @@ export function PaymentModal({
 
   const pollPaymentStatus = useCallback(async (paymentId: string) => {
     try {
-      const response = await fetch(`/api/payments/${paymentId}/poll`);
+      const response = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/poll`, {
+        headers: { ...getAuthHeaders(), ...(paymentAccessTokenRef.current ? { "X-Payment-Access-Token": paymentAccessTokenRef.current } : {}) },
+      });
       if (response.ok) {
         const status = await response.json();
         handleStatusUpdate(status);
@@ -357,11 +363,11 @@ export function PaymentModal({
     const wsUrl = `${protocol}//${window.location.host}/ws/payments`;
     
     try {
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(wsUrl, token ? [token] : []);
       wsRef.current = ws;
       
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type: "subscribe", paymentId }));
+        ws.send(JSON.stringify({ type: "subscribe", paymentId, paymentAccessToken: paymentAccessTokenRef.current || undefined }));
       };
       
       ws.onmessage = (event) => {
@@ -387,7 +393,7 @@ export function PaymentModal({
     } catch (e) {
       startPolling(paymentId);
     }
-  }, [handleStatusUpdate, startPolling, step]);
+  }, [handleStatusUpdate, startPolling, step, token]);
 
   useEffect(() => {
     if (resumePaymentIdRef.current && open) {
@@ -493,9 +499,11 @@ export function PaymentModal({
         : undefined);
 
       const payment = await response.json();
+      paymentAccessTokenRef.current = payment.paymentAccessToken || null;
       if (paymentMethod === "credit" && payment.creditPayment) {
         setPaymentData({ ...payment, payment_id: payment.payment_id || `credit-${newOrderId}`, payment_status: "finished", pay_address: "", pay_amount: 0, pay_currency: "credit", price_amount: totalAmount, price_currency: "usd", order_id: newOrderId });
         setStep("success");
+        setSentStock(payment.order?.sentStock || null);
         onPaymentComplete(String(payment.payment_id || `credit-${newOrderId}`));
         return;
       }

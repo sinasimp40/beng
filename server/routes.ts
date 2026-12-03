@@ -12,7 +12,7 @@ import { PAYMENT_CURRENCIES } from "@shared/payment-currencies";
 import { emailService } from "./email";
 import { creditStorage, CreditOperationError, InsufficientCreditError } from "./creditStorage";
 import { verifyRecaptcha, hashPassword, verifyPassword, generateSessionToken, needsRehash } from "./auth";
-import { exportDatabase, importDatabase, generateJobId, encryptToken, decryptToken, scheduleAutoBackup, initializeEncryption } from "./services/databaseBackupService";
+import { exportDatabase, importDatabase, generateJobId, encryptToken, decryptToken, scheduleAutoBackup, initializeEncryption, getApplicationSigningKey } from "./services/databaseBackupService";
 import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, sendCreditTopupNotification, sendReferralVisitNotification } from "./services/telegramService";
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
@@ -21,6 +21,9 @@ import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
+import { isStorefrontProduct, toPublicProduct, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
+import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
+import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
@@ -43,16 +46,11 @@ function getManilaPeriodBoundaries(now = new Date()) {
 }
 
 function referralVisitorIp(req: Request): string {
-  // Cloudflare provides the original visitor address in this trusted edge header.
-  // Fall back to Express's proxy-aware req.ip when the site is accessed directly.
-  const cloudflareIp = req.get("cf-connecting-ip") || "";
-  const value = cloudflareIp || req.ip || req.socket.remoteAddress || "";
-  return value.replace(/^::ffff:/i, "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64) || "Unavailable";
+  return visitorTracking(req).ipAddress || "Unavailable";
 }
 
 function referralVisitorCountry(req: Request): string {
-  const value = req.get("cf-ipcountry") || req.get("x-vercel-ip-country") || "";
-  return /^[a-z]{2}$/i.test(value) ? value.toUpperCase() : "Unavailable";
+  return visitorTracking(req).country || "Unavailable";
 }
 
 async function notifyReferralVisit(link: { id: string; label: string; code: string }, req: Request): Promise<void> {
@@ -252,37 +250,39 @@ function getDefaultForgotPasswordTemplate(themeColor: string = "#06b6d4", themeR
 }
 
 // Session storage for authentication
-const sessions = new Map<string, { userId: string; email: string; role: string; expiresAt: Date }>();
+type AuthSession = { userId: string; email: string; role: string; passwordHash: string; expiresAt: Date };
+const sessions = new Map<string, AuthSession>();
 // Track sessions by userId for single session enforcement
 const userSessions = new Map<string, Set<string>>();
 // WebSocket connections for session invalidation notifications (token -> WebSocket)
-const sessionSubscribers = new Map<string, WebSocket>();
+const sessionSubscribers = new Map<string, Set<WebSocket>>();
+const paymentSocketSessions = new WeakMap<WebSocket, AuthSession>();
 const creditSubscribers = new Map<WebSocket, { userId: string; role: string }>();
 
-// Active admin WebSocket connections bound to their session token, so we can
+// Authenticated WebSocket connections bound to their session token, so we can
 // force-close privileged streams when the session is revoked/expired.
-const adminWsByToken = new Map<string, Set<WebSocket>>();
+const sessionWsByToken = new Map<string, Set<WebSocket>>();
 
-function registerAdminWs(token: string, ws: WebSocket) {
-  let set = adminWsByToken.get(token);
+function registerSessionWs(token: string, ws: WebSocket) {
+  let set = sessionWsByToken.get(token);
   if (!set) {
     set = new Set();
-    adminWsByToken.set(token, set);
+    sessionWsByToken.set(token, set);
   }
   set.add(ws);
   const cleanup = () => {
-    const s = adminWsByToken.get(token);
+    const s = sessionWsByToken.get(token);
     if (s) {
       s.delete(ws);
-      if (s.size === 0) adminWsByToken.delete(token);
+      if (s.size === 0) sessionWsByToken.delete(token);
     }
   };
   ws.on("close", cleanup);
   ws.on("error", cleanup);
 }
 
-function closeAdminWsForToken(token: string) {
-  const set = adminWsByToken.get(token);
+function closeSessionWsForToken(token: string) {
+  const set = sessionWsByToken.get(token);
   if (!set) return;
   set.forEach((ws) => {
     try {
@@ -291,17 +291,27 @@ function closeAdminWsForToken(token: string) {
       }
     } catch {}
   });
-  adminWsByToken.delete(token);
+  sessionWsByToken.delete(token);
 }
 
-// Wrap sessions.delete so revocation always force-closes bound admin WS streams.
+// Wrap sessions.delete so revocation always force-closes bound private WS streams.
 const _origSessionsDelete = sessions.delete.bind(sessions);
 sessions.delete = (token: string) => {
-  closeAdminWsForToken(token);
+  const session = sessions.get(token);
+  for (const ws of sessionSubscribers.get(token) || []) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session_invalidated", reason: "session_revoked" }));
+  }
+  sessionSubscribers.delete(token);
+  closeSessionWsForToken(token);
+  if (session) {
+    const tokens = userSessions.get(session.userId);
+    tokens?.delete(token);
+    if (tokens?.size === 0) userSessions.delete(session.userId);
+  }
   return _origSessionsDelete(token);
 };
 
-// Cleanup expired sessions periodically (this now also closes their admin WS).
+// Cleanup expired sessions periodically (this now also closes their private WS).
 const sessionCleanupInterval = setInterval(() => {
   const now = new Date();
   Array.from(sessions.entries()).forEach(([token, session]) => {
@@ -379,6 +389,8 @@ const adminOrderUpdateSchema = insertOrderSchema.partial().omit({
   deliveryLastRetriedAt: true,
   deliveryLastRetriedBy: true,
   deliveryLastRetriedByEmail: true,
+  ipAddress: true,
+  country: true,
 });
 
 function getRequestSession(req: Request) {
@@ -391,6 +403,33 @@ function getRequestSession(req: Request) {
     return undefined;
   }
   return { token, session };
+}
+
+// Authorization uses the current account, including password/role/email changes
+// made through imports or another worker, rather than trusting a stale login snapshot.
+async function validateSessionWithUser(token: string): Promise<{ session: AuthSession; user: NonNullable<Awaited<ReturnType<typeof storage.getUser>>> } | undefined> {
+  const session = sessions.get(token);
+  if (!session) return undefined;
+  if (session.expiresAt <= new Date()) { sessions.delete(token); return undefined; }
+  const user = await storage.getUser(session.userId);
+  if (!user || user.banned === 1 || user.role !== session.role || user.email !== session.email || user.password !== session.passwordHash) {
+    invalidateUserSessions(session.userId);
+    return undefined;
+  }
+  return sessions.get(token) === session ? { session, user } : undefined;
+}
+
+async function validateSession(token: string): Promise<AuthSession | undefined> {
+  return (await validateSessionWithUser(token))?.session;
+}
+
+async function canAccessOrder(order: Order, session?: AuthSession, accessToken?: unknown): Promise<boolean> {
+  if (session && (session.role === "admin" || order.userId === session.userId)) return true;
+  // Account orders always require that account's active session. Guest receipts
+  // authorize only their own payment, never other orders sharing the same email.
+  return !order.userId && Boolean(order.paymentId) && verifyPaymentAccessToken(
+    accessToken, order.paymentId!, await getApplicationSigningKey("payment-access"),
+  );
 }
 
 function broadcastCreditUpdate(transaction: CreditTransaction) {
@@ -560,11 +599,16 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
        }
        try { await syncMiraiProducts(); } catch (refreshError) { console.error("Mirai balance refresh failed:", refreshError); }
       } catch (error: any) {
+        const previousStatus = order.status;
         const failed = await storage.updateOrder(order.id, {
           status: "fulfillment_failed",
           deliveryLastError: String(error?.message || "Mirai fulfillment failed").slice(0, 1000),
         });
-        if (failed) broadcastOrderUpdate("order_updated", failed);
+        if (failed) {
+          broadcastOrderUpdate("order_updated", failed);
+          // Alert once per transition instead of on every poll retry.
+          if (failed.status !== previousStatus) notifyTelegramOrder(failed, true);
+        }
         console.error(`Mirai fulfillment paused for ${orderId}:`, error?.message || error);
         return failed || order;
       }
@@ -587,11 +631,13 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         productIds = claim.productIds;
       } catch (error) {
         if (!(error instanceof InsufficientStockError)) throw error;
+        const previousStatus = order.status;
         const failedOrder = await storage.updateOrderByOrderId(orderId, {
           status: "fulfillment_failed",
         });
         if (failedOrder) {
           broadcastOrderUpdate("order_updated", failedOrder);
+          if (failedOrder.status !== previousStatus) notifyTelegramOrder(failedOrder, true);
         }
         console.error(`Fulfillment paused for ${orderId}: ${error.message}`);
         return failedOrder;
@@ -624,6 +670,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         stockItem: deliveryStock,
       });
       if (!emailResult.success) {
+        const previousStatus = order.status;
         const failedOrder = await storage.failOrderDelivery(
           orderId,
           deliveryLeaseId,
@@ -631,6 +678,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         );
         if (failedOrder) {
           broadcastOrderUpdate("order_updated", failedOrder);
+          if (failedOrder.status !== previousStatus) notifyTelegramOrder(failedOrder, true);
         }
         console.error(`Delivery email pending for ${orderId}: ${emailResult.error || "Unknown email error"}`);
         return storage.getOrderByOrderId(orderId);
@@ -662,7 +710,19 @@ const orderGatewayStatusMap: Record<string, string> = {
   expired: "expired",
 };
 
-async function applyOrderGatewayStatus(order: Order, gatewayStatus: string): Promise<Order> {
+async function applyOrderGatewayStatus(order: Order, payment: { payment_status: string; payment_id?: unknown; order_id?: unknown; price_amount?: unknown; price_currency?: unknown }): Promise<Order> {
+  // A callback can arrive while payment creation is still being attached. Polling
+  // will reconcile it later; never deliver against an unbound payment ID.
+  if (!order.paymentId) return order;
+  if (String(payment.payment_id) !== order.paymentId || payment.order_id !== order.orderId) {
+    throw new Error("Payment does not match this order");
+  }
+  const gatewayStatus = payment.payment_status;
+  if (gatewayStatus === "finished" && (
+    typeof payment.price_amount !== "number" || !Number.isFinite(payment.price_amount) ||
+    Math.round(payment.price_amount * 100) !== Math.round(order.totalAmount * 100) ||
+    String(payment.price_currency).toLowerCase() !== "usd"
+  )) throw new Error("Payment amount does not match this order");
   const nextStatus = orderGatewayStatusMap[gatewayStatus] || order.status;
   if (nextStatus === order.status) return order;
 
@@ -742,7 +802,7 @@ async function pollPendingOrders() {
       try {
         const status = await nowPaymentsService.getPaymentStatus(order.paymentId!);
         
-        const updatedOrder = await applyOrderGatewayStatus(order, status.payment_status);
+        const updatedOrder = await applyOrderGatewayStatus(order, status);
         if (updatedOrder.status !== order.status || updatedOrder.deliveryStatus !== order.deliveryStatus) {
           broadcastPaymentStatus(order.paymentId!, { ...status, order: updatedOrder });
         }
@@ -936,7 +996,7 @@ export function stopOrderPolling() {
 function broadcastPaymentStatus(paymentId: string, status: any) {
   const subscribers = paymentSubscriptions.get(paymentId);
   if (subscribers) {
-    const message = JSON.stringify({ type: "payment_status", paymentId, status });
+    const message = JSON.stringify({ type: "payment_status", paymentId, status: toCustomerPaymentStatus(status) });
     subscribers.forEach((ws) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(message);
@@ -957,28 +1017,16 @@ function broadcastOrderUpdate(eventType: "order_created" | "order_updated", orde
 
 // Middleware to require admin authentication
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
-  const token = authHeader.substring(7);
-  const session = sessions.get(token);
-
-  if (!session || session.expiresAt < new Date()) {
-    return res.status(401).json({ error: "Session expired" });
-  }
-
-  if (session.role !== "admin") {
-    return res.status(403).json({ error: "Forbidden - Admin access required" });
-  }
-
+  const verifiedUser = (req as Request & { verifiedUser?: { role: string } }).verifiedUser;
+  if (!verifiedUser) return res.status(401).json({ error: "Unauthorized" });
+  if (verifiedUser.role !== "admin") return res.status(403).json({ error: "Forbidden - Admin access required" });
   next();
 }
 
 // Broadcast product updates to all subscribers
 function broadcastProductUpdate(eventType: "product_created" | "product_updated" | "product_deleted", product: any) {
-  const message = JSON.stringify({ type: eventType, product });
+  // All consumers refetch their authorized API; the public stream carries no inventory.
+  const message = JSON.stringify({ type: eventType, product: eventType === ("settings_updated" as string) ? { type: product.type } : { id: product.id } });
   productSubscribers.forEach((ws) => {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(message);
@@ -1021,12 +1069,6 @@ function invalidateUserSessions(userId: string, exceptToken?: string) {
   userTokens.forEach((token) => {
     if (token !== exceptToken) {
       sessions.delete(token);
-      // Notify WebSocket subscriber if connected
-      const ws = sessionSubscribers.get(token);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "session_invalidated", reason: "logged_in_elsewhere" }));
-        sessionSubscribers.delete(token);
-      }
     }
   });
 
@@ -1043,6 +1085,21 @@ export async function registerRoutes(
   app: Express
 ): Promise<Server> {
   httpServer.once("close", stopOrderPolling);
+
+  app.use("/api", async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    const header = req.headers.authorization;
+    const token = header?.startsWith("Bearer ") ? header.substring(7) : undefined;
+    if (!token || !sessions.has(token)) return next();
+    try {
+      const verified = await validateSessionWithUser(token);
+      if (!verified) return res.status(401).json({ error: "Session expired. Please sign in again." });
+      (req as Request & { verifiedUser?: typeof verified.user }).verifiedUser = verified.user;
+      next();
+    } catch {
+      res.status(503).json({ error: "Account verification is temporarily unavailable" });
+    }
+  });
 
   // Authentication endpoints
   app.post("/api/auth/register", authLimiter, checkBruteForce, async (req, res) => {
@@ -1068,18 +1125,20 @@ export async function registerRoutes(
         });
       }
 
-      // Create user with hashed password
+      // Create user with hashed password and customer-only visitor context.
       const hashedPassword = await hashPassword(validatedData.password);
       const user = await storage.createUser({
         email: validatedData.email,
         password: hashedPassword,
         role: "user",
+        ...visitorTracking(req),
+        lastSeenAt: new Date().toISOString(),
       });
 
       // Create session
       const token = generateSessionToken();
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-      sessions.set(token, { userId: user.id, email: user.email, role: user.role, expiresAt });
+      sessions.set(token, { userId: user.id, email: user.email, role: user.role, passwordHash: user.password, expiresAt });
 
       // Track this session for the user
       const tokens = userSessions.get(user.id) || new Set();
@@ -1139,12 +1198,18 @@ export async function registerRoutes(
       // now that we have the plaintext password in memory and have verified it.
       if (needsRehash(user.password)) {
         try {
-          await storage.updateUser(user.id, { password: await hashPassword(validatedData.password) });
+          const upgradedPassword = await hashPassword(validatedData.password);
+          await storage.updateUser(user.id, { password: upgradedPassword });
+          user.password = upgradedPassword;
         } catch (e) {
           console.error("Failed to upgrade password hash:", e);
         }
       }
 
+      // Refresh customer visitor context on login; admins are never tracked.
+      if (user.role !== "admin") {
+        await storage.updateUser(user.id, { ...visitorTracking(req, user.role), lastSeenAt: new Date().toISOString() });
+      }
       recordSuccessfulLogin(req);
 
       // Invalidate existing sessions for single session enforcement
@@ -1153,7 +1218,7 @@ export async function registerRoutes(
       // Create session
       const token = generateSessionToken();
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-      sessions.set(token, { userId: user.id, email: user.email, role: user.role, expiresAt });
+      sessions.set(token, { userId: user.id, email: user.email, role: user.role, passwordHash: user.password, expiresAt });
 
       // Track this session for the user
       const tokens = userSessions.get(user.id) || new Set();
@@ -1249,7 +1314,7 @@ export async function registerRoutes(
   });
 
   // Change password endpoint
-  app.post("/api/auth/change-password", async (req, res) => {
+  app.post("/api/auth/change-password", authLimiter, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith("Bearer ")) {
@@ -1279,6 +1344,9 @@ export async function registerRoutes(
       // Update password
       const hashedPassword = await hashPassword(validatedData.newPassword);
       await storage.updateUser(user.id, { password: hashedPassword });
+      // Keep this verified session and revoke every other device/connection.
+      session.passwordHash = hashedPassword;
+      invalidateUserSessions(user.id, token);
 
       res.json({ success: true, message: "Password changed successfully" });
     } catch (error) {
@@ -1291,7 +1359,7 @@ export async function registerRoutes(
   });
 
   // Forgot password - send reset email
-  app.post("/api/auth/forgot-password", async (req, res) => {
+  app.post("/api/auth/forgot-password", authLimiter, async (req, res) => {
     try {
       const { email, recaptchaToken } = req.body;
 
@@ -1395,15 +1463,15 @@ export async function registerRoutes(
   });
 
   // Reset password with token
-  app.post("/api/auth/reset-password", async (req, res) => {
+  app.post("/api/auth/reset-password", authLimiter, async (req, res) => {
     try {
       const { token: rawToken, newPassword } = req.body;
 
-      if (!rawToken || !newPassword) {
+      if (typeof rawToken !== "string" || !/^[a-f0-9]{64}$/.test(rawToken) || typeof newPassword !== "string") {
         return res.status(400).json({ error: "Token and new password are required" });
       }
 
-      if (newPassword.length < 6) {
+      if (newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 256) {
         return res.status(400).json({ error: "Password must be at least 6 characters" });
       }
 
@@ -1490,7 +1558,7 @@ export async function registerRoutes(
     }
   });
 
-  // Get user's orders by email
+  // Account history belongs to the authenticated user ID, not an unverified email.
   app.get("/api/auth/orders", async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
@@ -1505,11 +1573,10 @@ export async function registerRoutes(
         return res.status(401).json({ error: "Session expired" });
       }
 
-      const orders = await storage.getOrdersByEmail(session.email);
-      const ordersWithItems = await Promise.all(orders.map(async order => ({
-        ...order,
-        items: await storage.getOrderItemsByOrderId(order.orderId),
-      })));
+      const orders = await storage.getOrdersByUserId(session.userId);
+      const ordersWithItems = await Promise.all(orders.map(async order =>
+        toCustomerOrder(order, await storage.getOrderItemsByOrderId(order.orderId)),
+      ));
       res.json(ordersWithItems);
     } catch (error) {
       console.error("Error fetching user orders:", error);
@@ -1521,20 +1588,13 @@ export async function registerRoutes(
   app.get("/api/products", async (req, res) => {
     try {
       const allProducts = await storage.getAllProducts();
-      let isAdmin = false;
-      if (req.query.admin === "true") {
-        const authHeader = req.headers.authorization;
-        if (authHeader?.startsWith("Bearer ")) {
-          const token = authHeader.substring(7);
-          const session = sessions.get(token);
-          if (session && session.expiresAt > new Date() && session.role === "admin") {
-            isAdmin = true;
-          }
-        }
+      const isAdmin = req.query.admin === "true";
+      if (isAdmin) {
+        const auth = getRequestSession(req);
+        if (!auth) return res.status(401).json({ error: "Not authenticated" });
+        if (auth.session.role !== "admin") return res.status(403).json({ error: "Forbidden" });
       }
-      const products = isAdmin ? allProducts : allProducts.filter(p =>
-        p.enabled === 1 && !(p.fulfillmentProvider === "mirai" && p.providerAvailable === 0),
-      );
+      const products = isAdmin ? allProducts : allProducts.filter(isStorefrontProduct);
 
       const productsWithVariants = products.map(p => {
         const variants = products.filter(v => v.parentId === p.id).sort(naturalProductCompare);
@@ -1544,7 +1604,7 @@ export async function registerRoutes(
       if (isAdmin) {
         res.json(productsWithVariants);
       } else {
-        const storefront = productsWithVariants.filter(p => !p.parentId).map(({ fulfillmentProvider, providerPackageCode, providerAvailable, ...product }) => product);
+        const storefront = productsWithVariants.filter(p => !p.parentId).map(toPublicProduct);
         res.json(storefront);
       }
     } catch (error) {
@@ -1556,10 +1616,10 @@ export async function registerRoutes(
   app.get("/api/products/:id", async (req, res) => {
     try {
       const product = await storage.getProduct(req.params.id);
-      if (!product) {
+      if (!product || !isStorefrontProduct(product)) {
         return res.status(404).json({ error: "Product not found" });
       }
-      res.json(product);
+      res.json(toPublicProduct(product));
     } catch (error) {
       console.error("Error fetching product:", error);
       res.status(500).json({ error: "Failed to fetch product" });
@@ -1863,7 +1923,8 @@ export async function registerRoutes(
   app.get("/api/admin/users", requireAdmin, async (req, res) => {
     try {
       const orders = await storage.getAllOrders();
-      const usersMap = new Map<string, { email: string; orderCount: number; totalSpent: number; lastOrder: string }>();
+      const isAdministrator = adminTrackingPredicate(await storage.getAllUsers());
+      const usersMap = new Map<string, { email: string; orderCount: number; totalSpent: number; lastOrder: string; ipAddress: string | null; country: string | null }>();
       
       orders.forEach(order => {
         if (!order.email) return;
@@ -1873,6 +1934,9 @@ export async function registerRoutes(
           existing.totalSpent += order.totalAmount;
           if (new Date(order.createdAt) > new Date(existing.lastOrder)) {
             existing.lastOrder = order.createdAt;
+            const tracking = sanitizeTracking({ ipAddress: order.ipAddress, country: order.country }, isAdministrator(order));
+            existing.ipAddress = tracking.ipAddress;
+            existing.country = tracking.country;
           }
         } else {
           usersMap.set(order.email, {
@@ -1880,6 +1944,7 @@ export async function registerRoutes(
             orderCount: 1,
             totalSpent: order.totalAmount,
             lastOrder: order.createdAt,
+            ...sanitizeTracking({ ipAddress: order.ipAddress, country: order.country }, isAdministrator(order)),
           });
         }
       });
@@ -1924,7 +1989,7 @@ export async function registerRoutes(
 
         try {
           const paymentStatus = await nowPaymentsService.getPaymentStatus(order.paymentId);
-          const updatedOrder = await applyOrderGatewayStatus(order, paymentStatus.payment_status);
+          const updatedOrder = await applyOrderGatewayStatus(order, paymentStatus);
           
           res.json({ 
             success: true, 
@@ -1948,7 +2013,7 @@ export async function registerRoutes(
           try {
             const paymentStatus = await nowPaymentsService.getPaymentStatus(order.paymentId!);
             
-            const updatedOrder = await applyOrderGatewayStatus(order, paymentStatus.payment_status);
+            const updatedOrder = await applyOrderGatewayStatus(order, paymentStatus);
             
             results.push({
               orderId: order.orderId,
@@ -1979,7 +2044,7 @@ export async function registerRoutes(
   });
 
   // Get all registered users (for admin)
-  app.get("/api/admin/registered-users", async (req, res) => {
+  app.get("/api/admin/registered-users", requireAdmin, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith("Bearer ")) {
@@ -1994,14 +2059,12 @@ export async function registerRoutes(
       }
 
       const users = await storage.getAllUsers();
-      const safeUsers = users.map(u => ({
-        id: u.id,
-        email: u.email,
-        role: u.role,
-        banned: u.banned,
-        creditBalanceCents: u.creditBalanceCents,
-        createdAt: u.createdAt,
-      }));
+      const isAdmin = adminTrackingPredicate(users);
+      const safeUsers = users.map(u => sanitizeTracking({
+        id: u.id, email: u.email, role: u.role, banned: u.banned,
+        creditBalanceCents: u.creditBalanceCents, createdAt: u.createdAt,
+        ipAddress: u.ipAddress, country: u.country, lastSeenAt: u.lastSeenAt,
+      }, isAdmin(u)));
       res.json(safeUsers);
     } catch (error) {
       console.error("Error fetching registered users:", error);
@@ -2010,7 +2073,7 @@ export async function registerRoutes(
   });
 
   // Admin user management - update user (ban, change password, change email)
-  app.patch("/api/admin/users/:userId", async (req, res) => {
+  app.patch("/api/admin/users/:userId", requireAdmin, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith("Bearer ")) {
@@ -2049,14 +2112,13 @@ export async function registerRoutes(
 
       if (validatedData.banned !== undefined) {
         updates.banned = validatedData.banned ? 1 : 0;
-        // If banning the user, invalidate all their sessions
-        if (validatedData.banned) {
-          invalidateUserSessions(userId);
-        }
       }
 
       if (Object.keys(updates).length > 0) {
         await storage.updateUser(userId, updates);
+        if (updates.password !== undefined || updates.email !== undefined || updates.banned === 1) {
+          invalidateUserSessions(userId);
+        }
       }
 
       const updatedUser = await storage.getUser(userId);
@@ -2083,7 +2145,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/admin/users/:userId", async (req, res) => {
+  app.delete("/api/admin/users/:userId", requireAdmin, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith("Bearer ")) {
@@ -2134,39 +2196,21 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/orders", paymentLimiter, async (req, res) => {
+  // Checkout creates orders only through the server-priced payment workflow.
+  // The unused legacy endpoint allowed callers to invent status/amount/delivery fields.
+  app.post("/api/orders", requireAdmin, (_req, res) => {
+    res.status(410).json({ error: "Create orders through checkout" });
+  });
+
+  app.get("/api/orders/:orderId", async (req, res) => {
     try {
-      const validatedData = insertOrderSchema.parse(req.body);
-
-      // Verify product exists and has stock
-      const product = await storage.getProduct(validatedData.productId);
-      if (!product) {
-        return res.status(404).json({ error: "Product not found" });
+      const order = await storage.getOrderByOrderId(req.params.orderId);
+      if (!order || !await canAccessOrder(order, getRequestSession(req)?.session, req.get("x-payment-access-token"))) {
+        return res.status(404).json({ error: "Order not found" });
       }
-
-      const quantity = validatedData.quantity ?? 1;
-      if (product.stock < quantity) {
-        return res.status(400).json({ error: "Insufficient stock" });
-      }
-
-      const order = await storage.createOrder(validatedData);
-
-      // Reduce product stock and broadcast update
-      const updatedProduct = await storage.updateProduct(product.id, {
-        stock: product.stock - quantity,
-      });
-      
-      if (updatedProduct) {
-        broadcastProductUpdate("product_updated", updatedProduct);
-      }
-
-      res.status(201).json(order);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors });
-      }
-      console.error("Error creating order:", error);
-      res.status(500).json({ error: "Failed to create order" });
+      res.json(toCustomerOrder(order, await storage.getOrderItemsByOrderId(order.orderId)));
+    } catch {
+      res.status(500).json({ error: "Failed to fetch order" });
     }
   });
 
@@ -3282,6 +3326,7 @@ export async function registerRoutes(
         const idempotencyKey = z.string().min(16).max(200)
           .parse(req.headers["x-idempotency-key"]);
         const purchase = await creditStorage.purchaseWithCredit({
+          visitor: visitorTracking(req, auth.session.role),
           orderId,
           userId: auth.session.userId,
           lines: Array.from(quantitiesByProduct).map(([lineProductId, lineQuantity]) => ({
@@ -3305,7 +3350,7 @@ export async function registerRoutes(
           creditPayment: true,
           payment_status: "finished",
           payment_id: purchase.order.paymentId,
-          order: fulfilledOrder || purchase.order,
+          order: toCustomerOrder(fulfilledOrder || purchase.order),
         });
       }
 
@@ -3318,7 +3363,9 @@ export async function registerRoutes(
       // minimum must not reject an otherwise valid payment in advance.
 
       const checkoutEmail = auth ? auth.session.email : email;
+      const signingKey = await getApplicationSigningKey("payment-access");
 
+      const visitor = visitorTracking(req, auth?.session.role);
       await storage.createOrderWithItems({
         orderId,
         userId: auth?.session.userId,
@@ -3328,6 +3375,7 @@ export async function registerRoutes(
         totalAmount: authoritativeAmount,
         status: "creating",
         email: checkoutEmail,
+        ...visitor,
         createdAt: new Date().toISOString(),
         paymentMethod: "crypto",
       }, checkoutLines.map(line => ({
@@ -3356,7 +3404,8 @@ export async function registerRoutes(
           ipn_callback_url: ipnCallbackUrl,
         });
       } catch (error) {
-        await storage.updateOrderByOrderId(orderId, { status: "failed" });
+        const failedOrder = await storage.updateOrderByOrderId(orderId, { status: "failed" });
+        if (failedOrder) notifyTelegramOrder(failedOrder, true);
         throw error;
       }
 
@@ -3374,7 +3423,9 @@ export async function registerRoutes(
       // Send Telegram notification for new order
       notifyTelegramOrder(newOrder, false);
 
-      res.json({ ...payment, price_amount: authoritativeAmount });
+      res.json({ ...toCustomerPaymentStatus(payment as any), price_amount: authoritativeAmount,
+        ...(!auth && newOrder.paymentId ? { paymentAccessToken: createPaymentAccessToken(newOrder.paymentId, signingKey) } : {}),
+      });
     } catch (error: any) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ error: error.errors[0]?.message || "Invalid cart" });
@@ -3387,12 +3438,16 @@ export async function registerRoutes(
   // Get payment status
   app.get("/api/payments/:paymentId/status", async (req, res) => {
     try {
+      const order = await storage.getOrderByPaymentId(req.params.paymentId);
+      if (!order || !await canAccessOrder(order, getRequestSession(req)?.session, req.get("x-payment-access-token"))) {
+        return res.status(404).json({ error: "Payment not found" });
+      }
       if (!nowPaymentsService.isConfigured()) {
         return res.status(400).json({ error: "Payment gateway not configured" });
       }
 
       const status = await nowPaymentsService.getPaymentStatus(req.params.paymentId);
-      res.json(status);
+      res.json(toCustomerPaymentStatus(status as any));
     } catch (error: any) {
       console.error("Error fetching payment status:", error);
       res.status(500).json({ error: error.message || "Failed to fetch payment status" });
@@ -3438,14 +3493,13 @@ export async function registerRoutes(
           }
         } else {
         const order = await storage.getOrderByOrderId(order_id);
-        if (order) {
-          await applyOrderGatewayStatus(order, payment_status);
-        }
+        if (!order || !order.paymentId) return res.status(404).json({ error: "Payment not found" });
+        await applyOrderGatewayStatus(order, req.body);
         }
       }
 
       // Broadcast to WebSocket subscribers
-      if (payment_id) {
+      if (payment_id && order_id) {
         broadcastPaymentStatus(payment_id.toString(), req.body);
       }
 
@@ -4196,23 +4250,24 @@ export async function registerRoutes(
   });
 
   // WebSocket servers using noServer mode to avoid intercepting Vite HMR upgrades
-  const wss = new WebSocketServer({ noServer: true });
+
   // Admin WS endpoints accept the token via Sec-WebSocket-Protocol; we must
   // echo back the first requested subprotocol or browsers will reject the handshake.
   const echoProto = (protocols: Set<string>) => {
     const first = protocols.values().next().value;
     return first || false;
   };
-  const ordersWss = new WebSocketServer({ noServer: true, handleProtocols: echoProto });
-  const productsWss = new WebSocketServer({ noServer: true });
-  const sessionWss = new WebSocketServer({ noServer: true });
-  const databaseWss = new WebSocketServer({ noServer: true, handleProtocols: echoProto });
-  const themeWss = new WebSocketServer({ noServer: true });
-  const reviewsWss = new WebSocketServer({ noServer: true });
-  const statusWss = new WebSocketServer({ noServer: true });
-  const updateWss = new WebSocketServer({ noServer: true, handleProtocols: echoProto });
-  const creditsWss = new WebSocketServer({ noServer: true, handleProtocols: echoProto });
-  const referralsWss = new WebSocketServer({ noServer: true, handleProtocols: echoProto });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
+  const ordersWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
+  const productsWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const sessionWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const databaseWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
+  const themeWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const reviewsWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const statusWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const updateWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
+  const creditsWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
+  const referralsWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, handleProtocols: echoProto });
 
   // Manual WebSocket upgrade router — only handle /ws/* paths, leave others for Vite HMR
   // Admin-only WS endpoints stream sensitive PII (orders, DB ops, update progress)
@@ -4220,7 +4275,8 @@ export async function registerRoutes(
   const ADMIN_WS_PATHS = new Set(["/ws/orders", "/ws/database", "/ws/updates", "/ws/referrals"]);
   const AUTH_WS_PATHS = new Set([...ADMIN_WS_PATHS, "/ws/credits"]);
 
-  httpServer.on("upgrade", (req, socket, head) => {
+  httpServer.on("upgrade", async (req, socket, head) => {
+    try {
     const parsed = req.url ? new URL(req.url, "http://localhost") : null;
     const pathname = parsed?.pathname || "";
     if (!pathname.startsWith("/ws/")) return; // Let Vite handle non-/ws/ upgrades
@@ -4247,32 +4303,26 @@ export async function registerRoutes(
     // Enforce admin auth on sensitive WS endpoints.
     // Token is read from the Sec-WebSocket-Protocol header (preferred — not
     // logged by proxies) with a fallback to ?token= query string.
-    let authenticatedToken: string | undefined;
-    let authenticatedSession: { userId: string; email: string; role: string; expiresAt: Date } | undefined;
-    if (AUTH_WS_PATHS.has(pathname)) {
-      const protoHeader = req.headers["sec-websocket-protocol"] as string | undefined;
-      const protoToken = protoHeader
-        ? protoHeader.split(",").map((p) => p.trim()).find((p) => p.length > 0)
-        : undefined;
-      authenticatedToken = protoToken || parsed?.searchParams.get("token") || undefined;
-
-      authenticatedSession = authenticatedToken ? sessions.get(authenticatedToken) : undefined;
-      if (
-        !authenticatedSession ||
-        authenticatedSession.expiresAt < new Date() ||
-        (ADMIN_WS_PATHS.has(pathname) && authenticatedSession.role !== "admin")
-      ) {
+    const protoHeader = req.headers["sec-websocket-protocol"] as string | undefined;
+    const protoToken = protoHeader?.split(",").map(p => p.trim()).find(Boolean);
+    const authenticatedToken = protoToken || parsed?.searchParams.get("token") || undefined;
+    let authenticatedSession: AuthSession | undefined;
+    if (AUTH_WS_PATHS.has(pathname) || (pathname === "/ws/payments" && authenticatedToken)) {
+      authenticatedSession = authenticatedToken ? await validateSession(authenticatedToken) : undefined;
+      if (!authenticatedSession || (ADMIN_WS_PATHS.has(pathname) && authenticatedSession.role !== "admin")) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
         socket.destroy();
         return;
       }
     }
+    if (socket.destroyed) return;
 
     server.handleUpgrade(req, socket as any, head, (ws) => {
-      // Bind admin WS to its session token so revocation force-closes it.
-      if (authenticatedToken && ADMIN_WS_PATHS.has(pathname)) {
-        registerAdminWs(authenticatedToken, ws);
+      // Every authenticated stream closes when its session is revoked.
+      if (authenticatedToken && authenticatedSession) {
+        registerSessionWs(authenticatedToken, ws);
       }
+      if (pathname === "/ws/payments" && authenticatedSession) paymentSocketSessions.set(ws, authenticatedSession);
       if (pathname === "/ws/credits" && authenticatedSession) {
         creditSubscribers.set(ws, {
           userId: authenticatedSession.userId,
@@ -4281,6 +4331,7 @@ export async function registerRoutes(
       }
       server.emit("connection", ws, req);
     });
+    } catch { socket.destroy(); }
   });
 
   reviewsWss.on("connection", (ws) => {
@@ -4449,33 +4500,38 @@ export async function registerRoutes(
   
   sessionWss.on("connection", (ws) => {
     let sessionToken: string | null = null;
-    
-    ws.on("message", (message) => {
+    const timeout = setTimeout(() => ws.close(4401, "Authentication required"), 10_000);
+    timeout.unref();
+    const cleanup = () => {
+      clearTimeout(timeout);
+      if (!sessionToken) return;
+      const subscribers = sessionSubscribers.get(sessionToken);
+      subscribers?.delete(ws);
+      if (!subscribers?.size) sessionSubscribers.delete(sessionToken);
+    };
+    let authenticating = false;
+    ws.on("message", async (message) => {
+      if (sessionToken || authenticating) return;
+      authenticating = true;
       try {
         const data = JSON.parse(message.toString());
-        if (data.type === "auth" && data.token) {
-          sessionToken = data.token;
-          // Register this WebSocket for session notifications
-          sessionSubscribers.set(data.token, ws);
+        if (data?.type !== "auth" || typeof data.token !== "string" || !await validateSession(data.token)) {
+          ws.close(4401, "Invalid session");
+          return;
         }
-      } catch (e) {
-        console.error("Session WebSocket message error:", e);
-      }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        sessionToken = data.token;
+        clearTimeout(timeout);
+        const subscribers = sessionSubscribers.get(data.token) || new Set<WebSocket>();
+        subscribers.add(ws);
+        sessionSubscribers.set(data.token, subscribers);
+        registerSessionWs(data.token, ws);
+      } catch { ws.close(4401, "Invalid session"); }
     });
-    
-    ws.on("close", () => {
-      if (sessionToken) {
-        sessionSubscribers.delete(sessionToken);
-      }
-    });
-    
-    ws.on("error", () => {
-      if (sessionToken) {
-        sessionSubscribers.delete(sessionToken);
-      }
-    });
+    ws.on("close", cleanup);
+    ws.on("error", cleanup);
   });
-  
+
   productsWss.on("connection", (ws) => {
     productSubscribers.add(ws);
     
@@ -4515,79 +4571,67 @@ export async function registerRoutes(
 
   wss.on("connection", (ws) => {
     let subscribedPaymentId: string | null = null;
-
+    let generation = 0;
+    let messageCount = 0;
+    let windowStart = Date.now();
+    const unsubscribe = () => {
+      generation++;
+      if (!subscribedPaymentId) return;
+      const subscribers = paymentSubscriptions.get(subscribedPaymentId);
+      subscribers?.delete(ws);
+      if (!subscribers?.size) paymentSubscriptions.delete(subscribedPaymentId);
+      subscribedPaymentId = null;
+    };
     ws.on("message", async (message) => {
+      if (Date.now() - windowStart >= 60_000) { messageCount = 0; windowStart = Date.now(); }
+      if (++messageCount > 30) { ws.close(1008, "Too many subscriptions"); return; }
       try {
         const data = JSON.parse(message.toString());
-
-        if (data.type === "subscribe" && data.paymentId) {
-          subscribedPaymentId = data.paymentId;
-
-          if (!paymentSubscriptions.has(data.paymentId)) {
-            paymentSubscriptions.set(data.paymentId, new Set());
-          }
-          paymentSubscriptions.get(data.paymentId)!.add(ws);
-
-          // Send current status immediately
-          if (nowPaymentsService.isConfigured()) {
-            try {
-              const status = await nowPaymentsService.getPaymentStatus(data.paymentId);
-              ws.send(JSON.stringify({ type: "payment_status", paymentId: data.paymentId, status }));
-            } catch (e) {
-              // Payment might not exist yet
-            }
+        if (data?.type === "unsubscribe") { unsubscribe(); return; }
+        if (data?.type !== "subscribe") return;
+        unsubscribe();
+        const version = generation;
+        const input = z.object({ paymentId: z.string().min(1).max(200), paymentAccessToken: z.string().max(2048).optional() }).parse(data);
+        const order = await storage.getOrderByPaymentId(input.paymentId);
+        const allowed = order && await canAccessOrder(order, paymentSocketSessions.get(ws), input.paymentAccessToken);
+        if (version !== generation || ws.readyState !== WebSocket.OPEN) return;
+        if (!allowed) { ws.send(JSON.stringify({ type: "error", error: "Payment not found" })); return; }
+        subscribedPaymentId = input.paymentId;
+        const subscribers = paymentSubscriptions.get(input.paymentId) || new Set<WebSocket>();
+        subscribers.add(ws);
+        paymentSubscriptions.set(input.paymentId, subscribers);
+        if (nowPaymentsService.isConfigured()) {
+          const status = await nowPaymentsService.getPaymentStatus(input.paymentId);
+          await applyOrderGatewayStatus(order, status);
+          if (version === generation && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "payment_status", paymentId: input.paymentId, status: toCustomerPaymentStatus(status as any) }));
           }
         }
-
-        if (data.type === "unsubscribe" && subscribedPaymentId) {
-          const subscribers = paymentSubscriptions.get(subscribedPaymentId);
-          if (subscribers) {
-            subscribers.delete(ws);
-            if (subscribers.size === 0) {
-              paymentSubscriptions.delete(subscribedPaymentId);
-            }
-          }
-          subscribedPaymentId = null;
-        }
-      } catch (e) {
-        console.error("WebSocket message error:", e);
+      } catch {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "error", error: "Payment status unavailable" }));
       }
     });
-
-    ws.on("close", () => {
-      if (subscribedPaymentId) {
-        const subscribers = paymentSubscriptions.get(subscribedPaymentId);
-        if (subscribers) {
-          subscribers.delete(ws);
-          if (subscribers.size === 0) {
-            paymentSubscriptions.delete(subscribedPaymentId);
-          }
-        }
-      }
-    });
+    ws.on("close", unsubscribe);
+    ws.on("error", unsubscribe);
   });
 
   // Polling endpoint for payment status (fallback for WebSocket)
   app.get("/api/payments/:paymentId/poll", async (req, res) => {
     try {
+      const order = await storage.getOrderByPaymentId(req.params.paymentId);
+      if (!order || !await canAccessOrder(order, getRequestSession(req)?.session, req.get("x-payment-access-token"))) {
+        return res.status(404).json({ error: "Payment not found" });
+      }
       if (!nowPaymentsService.isConfigured()) {
         return res.status(400).json({ error: "Payment gateway not configured" });
       }
 
       const status = await nowPaymentsService.getPaymentStatus(req.params.paymentId);
       
-      // Also broadcast to WebSocket subscribers
+      // Validate binding/amount before publishing any gateway status.
+      await applyOrderGatewayStatus(order, status);
       broadcastPaymentStatus(req.params.paymentId, status);
-      
-      // Sync order status in database if payment status has changed
-      if (status.order_id && status.payment_status) {
-        const order = await storage.getOrderByOrderId(status.order_id);
-        if (order) {
-          await applyOrderGatewayStatus(order, status.payment_status);
-        }
-      }
-      
-      res.json(status);
+      res.json(toCustomerPaymentStatus(status as any));
     } catch (error: any) {
       console.error("Error polling payment status:", error);
       res.status(500).json({ error: error.message || "Failed to poll payment status" });
