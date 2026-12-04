@@ -14,9 +14,9 @@ import {
   CheckCircle2, 
   XCircle, 
   AlertTriangle, 
-  Settings2,
   Clock,
-  Network
+  KeyRound,
+  WalletCards,
 } from "lucide-react";
 
 interface ServiceStatus {
@@ -34,7 +34,8 @@ interface StatusData {
 const SERVICE_CONFIG: Record<string, { label: string; icon: typeof Server; description: string }> = {
   server: { label: "Application Server", icon: Server, description: "Core application server handling all requests" },
   payment: { label: "Payment Gateway", icon: CreditCard, description: "Cryptocurrency payment processing service" },
-  aiGateway: { label: "AI API Gateway", icon: Network, description: "BuyBit gateway reachability; individual model availability may vary" },
+  tokenApi: { label: "Token API", icon: KeyRound, description: "Token-based AI access API availability" },
+  creditApi: { label: "Credits API", icon: WalletCards, description: "Credit-based AI access API availability" },
   database: { label: "Database", icon: Database, description: "PostgreSQL database for data storage" },
   email: { label: "Email Service", icon: Mail, description: "SMTP email delivery service" },
   websocket: { label: "Live Updates", icon: Wifi, description: "Real-time WebSocket connections" },
@@ -209,7 +210,7 @@ export default function StatusPage() {
         {isLoading && !statusData ? (
           <div className="space-y-4">
             <div className="h-40 rounded-2xl bg-muted/50 animate-pulse" />
-            {[1, 2, 3, 4, 5].map(i => (
+            {[1, 2, 3, 4, 5, 6, 7].map(i => (
               <div key={i} className="h-20 rounded-xl bg-muted/50 animate-pulse" style={{ animationDelay: `${i * 100}ms` }} />
             ))}
           </div>

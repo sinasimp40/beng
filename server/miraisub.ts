@@ -150,7 +150,7 @@ export async function forwardMiraiSubApi(path: string, init: RequestInit = {}) {
 export async function forwardMiraiSubAnthropicApi(path: string, init: RequestInit = {}) {
   return fetch(creditGatewayPath(path, true), { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
 }
-export async function getMiraiSubGatewayStatus() {
+export async function getMiraiSubGatewayStatus(): Promise<{ status: "operational" | "degraded" | "down"; message: string; configured: true }> {
   try {
     const response = await fetch(`${GATEWAY_ORIGIN}/v1/models`, { headers: { Accept: "application/json", "User-Agent": "BuyBit-Status-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(5000) });
     const json: unknown = await response.json().catch(() => null);

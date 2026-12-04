@@ -95,31 +95,86 @@ function forwardedUsageCookie(cookieHeader?: string): string | undefined {
   return allowed.length ? allowed.join("; ") : undefined;
 }
 
-async function getCombinedAccessGatewayStatus() {
-  const [primary, secondary] = await Promise.all([getAccessGatewayStatus(), getMiraiSubGatewayStatus()]);
-  if (primary.status === "down" || secondary.status === "down") return { status: "degraded", message: "One AI access gateway is unavailable", configured: true };
-  if (primary.status === "degraded" || secondary.status === "degraded") return { status: "degraded", message: "AI access gateways are reachable with limits", configured: true };
-  return { status: "operational", message: "AI access gateways are reachable", configured: true };
-}
-
-async function getAccessGatewayStatus() {
+async function getTokenGatewayStatus(): Promise<PublicServiceStatus> {
   try {
     const response = await fetch("https://api.miraiapi.com/v1/models", {
       headers: { Accept: "application/json", "User-Agent": "BuyBit-Status-Check/1.0" },
       signal: AbortSignal.timeout(5000),
     });
     if (response.status === 429) {
-      return { status: "degraded", message: "AI gateway is reachable but currently rate-limited", configured: true };
+      return { status: "degraded", message: "Token API is reachable but currently rate-limited", configured: true };
     }
     if (response.status >= 500 || response.status === 404) {
-      return { status: "down", message: "AI provider endpoint is unavailable", configured: true };
+      return { status: "down", message: "Token API endpoint is unavailable", configured: true };
     }
     // A 401/403 is expected because this lightweight probe does not send a key.
     // It confirms the upstream gateway responds without consuming customer quota.
-    return { status: "operational", message: "AI gateway endpoint is reachable", configured: true };
+    return { status: "operational", message: "Token API endpoint is reachable", configured: true };
   } catch {
-    return { status: "down", message: "AI gateway is unreachable or timed out", configured: true };
+    return { status: "down", message: "Token API is unreachable or timed out", configured: true };
   }
+}
+
+type PublicServiceStatus = {
+  status: "operational" | "degraded" | "down" | "unconfigured";
+  message: string;
+  configured?: boolean;
+};
+
+async function getSystemStatusSnapshot() {
+  const statuses: Record<string, PublicServiceStatus> = {
+    server: { status: "operational", message: "Server is running" },
+  };
+
+  // Keep the two gateway probes independent: one upstream being down must not
+  // hide the current health of the other.
+  const [tokenApi, creditApi] = await Promise.all([
+    getTokenGatewayStatus(),
+    getMiraiSubGatewayStatus(),
+  ]);
+  statuses.tokenApi = tokenApi;
+  statuses.creditApi = creditApi;
+
+  try {
+    if (nowPaymentsService.isConfigured()) {
+      const apiStatus = await nowPaymentsService.getApiStatus();
+      statuses.payment = {
+        status: apiStatus.message === "OK" ? "operational" : "degraded",
+        message: apiStatus.message === "OK" ? "Payment gateway is operational" : `Payment gateway: ${apiStatus.message}`,
+        configured: true,
+      };
+    } else {
+      statuses.payment = { status: "unconfigured", message: "Payment gateway not configured", configured: false };
+    }
+  } catch (error: any) {
+    statuses.payment = { status: "down", message: error.message || "Payment gateway unreachable", configured: nowPaymentsService.isConfigured() };
+  }
+
+  try {
+    await storage.getAllProducts();
+    statuses.database = { status: "operational", message: "Database is connected" };
+  } catch (error: any) {
+    statuses.database = { status: "down", message: error.message || "Database unreachable" };
+  }
+
+  const [smtpHost, smtpUser] = await Promise.all([
+    storage.getSetting("smtp_host"),
+    storage.getSetting("smtp_user"),
+  ]);
+  statuses.email = smtpHost && smtpUser
+    ? { status: "operational", message: "SMTP configured", configured: true }
+    : { status: "unconfigured", message: "SMTP not configured", configured: false };
+
+  statuses.websocket = { status: "operational", message: `${productSubscribers.size + statusSubscribers.size} active connections` };
+
+  const values = Object.values(statuses);
+  const overall = values.some(service => service.status === "down")
+    ? "degraded"
+    : values.every(service => service.status === "operational" || service.status === "unconfigured")
+      ? "operational"
+      : "degraded";
+
+  return { overall, services: statuses, timestamp: Date.now() };
 }
 
 const installerApps = new Set(["vietcode", "claude-code", "codex", "openclaw", "opencode", "hermes"]);
@@ -2915,51 +2970,7 @@ export async function registerRoutes(
   // Get available cryptocurrencies
   app.get("/api/status", async (_req, res) => {
     try {
-      const statuses: Record<string, any> = {};
-
-      statuses.server = { status: "operational", message: "Server is running" };
-
-      statuses.aiGateway = await getCombinedAccessGatewayStatus();
-
-      try {
-        if (nowPaymentsService.isConfigured()) {
-          const apiStatus = await nowPaymentsService.getApiStatus();
-          statuses.payment = { 
-            status: apiStatus.message === "OK" ? "operational" : "degraded",
-            message: apiStatus.message === "OK" ? "Payment gateway is operational" : `Payment gateway: ${apiStatus.message}`,
-            configured: true
-          };
-        } else {
-          statuses.payment = { status: "unconfigured", message: "Payment gateway not configured", configured: false };
-        }
-      } catch (e: any) {
-        statuses.payment = { status: "down", message: e.message || "Payment gateway unreachable", configured: nowPaymentsService.isConfigured() };
-      }
-
-      try {
-        const testResult = await storage.getAllProducts();
-        statuses.database = { status: "operational", message: "Database is connected" };
-      } catch (e: any) {
-        statuses.database = { status: "down", message: e.message || "Database unreachable" };
-      }
-
-      const smtpHost = await storage.getSetting("smtp_host");
-      const smtpUser = await storage.getSetting("smtp_user");
-      if (smtpHost && smtpUser) {
-        statuses.email = { status: "operational", message: "SMTP configured", configured: true };
-      } else {
-        statuses.email = { status: "unconfigured", message: "SMTP not configured", configured: false };
-      }
-
-      statuses.websocket = { status: "operational", message: `${productSubscribers.size + statusSubscribers.size} active connections` };
-
-      const overallStatus = Object.values(statuses).some((s: any) => s.status === "down") 
-        ? "degraded" 
-        : Object.values(statuses).every((s: any) => s.status === "operational" || s.status === "unconfigured") 
-          ? "operational" 
-          : "degraded";
-
-      res.json({ overall: overallStatus, services: statuses, timestamp: Date.now() });
+      res.json(await getSystemStatusSnapshot());
     } catch (error) {
       console.error("Error fetching status:", error);
       res.status(500).json({ error: "Failed to fetch status" });
@@ -4353,7 +4364,9 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      statuses.aiGateway = await getCombinedAccessGatewayStatus();
+      const [tokenApi, creditApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus()]);
+      statuses.tokenApi = tokenApi;
+      statuses.creditApi = creditApi;
       try {
         if (nowPaymentsService.isConfigured()) {
           const apiStatus = await nowPaymentsService.getApiStatus();
@@ -4407,7 +4420,9 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      statuses.aiGateway = await getCombinedAccessGatewayStatus();
+      const [tokenApi, creditApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus()]);
+      statuses.tokenApi = tokenApi;
+      statuses.creditApi = creditApi;
       
       try {
         if (nowPaymentsService.isConfigured()) {
