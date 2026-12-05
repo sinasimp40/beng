@@ -114,6 +114,47 @@ export class CreditStorage {
       .orderBy(desc(creditTransactions.createdAt));
   }
 
+  async getAllTopupActivity() {
+    const [topups, events] = await Promise.all([
+      db.select({
+        id: creditTopups.id,
+        userEmail: creditTopups.userEmail,
+        amountCents: creditTopups.amountCents,
+        status: creditTopups.status,
+        paymentId: creditTopups.paymentId,
+        payCurrency: creditTopups.payCurrency,
+        payAmount: creditTopups.payAmount,
+        gatewayStatus: creditTopups.gatewayStatus,
+        createdAt: creditTopups.createdAt,
+        completedAt: creditTopups.completedAt,
+        updatedAt: creditTopups.updatedAt,
+      }).from(creditTopups).orderBy(desc(creditTopups.createdAt)),
+      db.select({
+        id: creditTelegramEvents.id,
+        topupId: creditTelegramEvents.topupId,
+        eventStatus: creditTelegramEvents.eventStatus,
+        gatewayStatus: creditTelegramEvents.gatewayStatus,
+        deliveryStatus: creditTelegramEvents.deliveryStatus,
+        deliveryAttempts: creditTelegramEvents.deliveryAttempts,
+        deliveryLastError: creditTelegramEvents.deliveryLastError,
+        sentAt: creditTelegramEvents.sentAt,
+        createdAt: creditTelegramEvents.createdAt,
+      }).from(creditTelegramEvents).orderBy(asc(creditTelegramEvents.createdAt)),
+    ]);
+
+    const eventsByTopupId = new Map<string, typeof events>();
+    for (const event of events) {
+      const topupEvents = eventsByTopupId.get(event.topupId);
+      if (topupEvents) topupEvents.push(event);
+      else eventsByTopupId.set(event.topupId, [event]);
+    }
+
+    return topups.map(topup => ({
+      ...topup,
+      telegramEvents: eventsByTopupId.get(topup.id) || [],
+    }));
+  }
+
   async getTransactionByOrderId(orderId: string): Promise<CreditTransaction | undefined> {
     const [transaction] = await db.select().from(creditTransactions)
       .where(eq(creditTransactions.orderId, orderId));
@@ -789,6 +830,17 @@ export class CreditStorage {
         deliveryLeaseId: leaseId,
       }).where(inArray(creditTelegramEvents.id, ids)).returning();
     });
+  }
+
+  async recordPendingTelegramDeliveryError(error: string, topupId?: string): Promise<void> {
+    await db.update(creditTelegramEvents).set({
+      deliveryLastError: error.slice(0, 1000),
+    }).where(topupId
+      ? and(
+        eq(creditTelegramEvents.deliveryStatus, "pending"),
+        eq(creditTelegramEvents.topupId, topupId),
+      )
+      : eq(creditTelegramEvents.deliveryStatus, "pending"));
   }
 
   async completeTelegramEvent(id: string, leaseId: string): Promise<void> {

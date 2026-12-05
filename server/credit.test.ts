@@ -182,6 +182,16 @@ describe("account credit integrity", () => {
       events.map(event => event.eventStatus).sort(),
       ["completed", "confirming", "pending"],
     );
+
+    const activity = await creditStorage.getAllTopupActivity();
+    const topupActivity = activity.find(item => item.id === topup.id);
+    assert.ok(topupActivity);
+    assert.equal(topupActivity.userEmail, user.email);
+    assert.equal(topupActivity.status, "completed");
+    assert.deepEqual(
+      topupActivity.telegramEvents.map(event => event.eventStatus).sort(),
+      ["completed", "confirming", "pending"],
+    );
   });
 
   it("canonicalizes provider status before crediting and rejects unknown states", async () => {
@@ -237,9 +247,17 @@ describe("account credit integrity", () => {
       gatewayStatus: "waiting",
     });
 
+    await creditStorage.recordPendingTelegramDeliveryError("Telegram bot token or channel ID is not configured", topup.id);
+    let [queuedEvent] = await db.select().from(creditTelegramEvents)
+      .where(eq(creditTelegramEvents.topupId, topup.id));
+    assert.equal(queuedEvent.deliveryStatus, "pending");
+    assert.equal(queuedEvent.deliveryAttempts, 0);
+    assert.match(queuedEvent.deliveryLastError || "", /not configured/);
+
     const firstClaim = (await creditStorage.claimPendingTelegramEvents())
       .find(event => event.topupId === topup.id);
     assert.ok(firstClaim?.deliveryLeaseId);
+    assert.equal(firstClaim.deliveryLastError, null);
     await creditStorage.failTelegramEvent(
       firstClaim.id,
       firstClaim.deliveryLeaseId,

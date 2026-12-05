@@ -578,12 +578,23 @@ async function processCreditTelegramNotifications(): Promise<void> {
   try {
     const encryptedToken = await storage.getSetting("telegram_bot_token");
     const storedChannelId = await storage.getSetting("telegram_channel_id");
-    if (!encryptedToken || !storedChannelId) return;
+    if (!encryptedToken || !storedChannelId) {
+      await creditStorage.recordPendingTelegramDeliveryError("Telegram bot token or channel ID is not configured");
+      return;
+    }
     botToken = decryptToken(encryptedToken);
     channelId = storedChannelId;
-    if (!botToken) return;
+    if (!botToken) {
+      await creditStorage.recordPendingTelegramDeliveryError("Telegram bot token could not be decrypted");
+      return;
+    }
   } catch (error) {
     console.error("Could not load Telegram settings for credit notifications:", error);
+    try {
+      await creditStorage.recordPendingTelegramDeliveryError("Unable to load Telegram configuration; check the stored token and encryption key");
+    } catch (recordError) {
+      console.error("Could not record the Telegram configuration error:", recordError);
+    }
     return;
   }
 
@@ -3160,6 +3171,15 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error fetching credit transactions:", error);
       res.status(500).json({ error: "Failed to fetch credit transactions" });
+    }
+  });
+
+  app.get("/api/admin/credit-topups", requireAdmin, async (_req, res) => {
+    try {
+      res.json(await creditStorage.getAllTopupActivity());
+    } catch (error) {
+      console.error("Error fetching credit top-up activity:", error);
+      res.status(500).json({ error: "Failed to fetch credit top-up activity" });
     }
   });
 

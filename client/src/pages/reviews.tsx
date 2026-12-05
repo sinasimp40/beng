@@ -395,6 +395,10 @@ export default function Reviews() {
         <Header searchQuery="" onSearchChange={() => {}} showSearch={false} />
 
         <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-12 pb-20 sm:pb-12">
+          <section className="mb-6 sm:mb-8">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Customer Reviews</h1>
+            <p className="mt-2 text-sm text-muted-foreground sm:text-base">Read verified customer feedback and share your experience.</p>
+          </section>
           <ReviewForm />
 
           {!isLoading && total > 0 && (

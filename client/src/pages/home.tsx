@@ -158,6 +158,10 @@ export default function Home() {
         <main className="px-3 sm:px-4 md:px-6 py-4 sm:py-6 pb-20 sm:pb-6">
         <AnnouncementBar />
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
+        <section className="mb-5 pt-2 sm:mb-7 sm:pt-4">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Digital Products &amp; AI Access</h1>
+          <p className="mt-2 max-w-2xl text-sm text-muted-foreground sm:text-base">Discover digital essentials and secure AI access, with convenient crypto payments.</p>
+        </section>
         <FeaturesStrip />
         <SupportBanner />
 

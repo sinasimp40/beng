@@ -32,8 +32,12 @@ export async function sendOrderNotification(
     if (order.ipAddress) message += `🌐 IP: ${order.ipAddress}\n`;
     if (order.country) message += `📍 Country: ${order.country}\n`;
 
-    if (order.payCurrency) {
+    if (order.paymentMethod === "credit") {
+      message += `💳 Payment: Account credit\n`;
+    } else if (order.payCurrency) {
       message += `💎 Crypto: ${order.payCurrency.toUpperCase()}\n`;
+    } else if (order.paymentMethod === "crypto") {
+      message += `💳 Payment: Cryptocurrency\n`;
     }
     
     if (order.status === 'completed' && order.sentStock) {
