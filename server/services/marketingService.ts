@@ -34,6 +34,11 @@ export function parseStringArray(raw: string, allowed?: readonly string[]): stri
   }
 }
 
+export function shouldAppendMarketingUnsubscribe(html: string, productIds: string): boolean {
+  if (!parseStringArray(productIds).length) return false;
+  return !/<a\b[^>]*\bhref\s*=\s*(?:(["'])\s*\{\{unsubscribeUrl\}\}\s*\1|\{\{unsubscribeUrl\}\}(?=\s|>))/i.test(html);
+}
+
 function normalizeEmail(value: unknown): string | null {
   const email = typeof value === "string" ? value.trim().toLowerCase() : "";
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254 ? email : null;
@@ -210,15 +215,14 @@ export async function renderMarketingEmail(campaign: MarketingCampaign, recipien
     themeRgba: "rgba(15,118,110,.12)",
   };
   let html = sanitizeMarketingHtml(campaign.htmlContent);
-  const includesUnsubscribeLink = /<a\b[^>]*\bhref\s*=\s*(?:(["'])\s*\{\{unsubscribeUrl\}\}\s*\1|\{\{unsubscribeUrl\}\}(?=\s|>))/i.test(html);
+  const appendUnsubscribeLink = shouldAppendMarketingUnsubscribe(html, campaign.productIds);
   let subject = campaign.subject;
   for (const [key, value] of Object.entries(values)) {
     html = html.replace(new RegExp(`{{${key}}}`, "g"), value);
     subject = subject.replace(new RegExp(`{{${key}}}`, "g"), value);
   }
-  if (!includesUnsubscribeLink) {
-    const label = parseStringArray(campaign.productIds).length ? "Unsubscribe from product updates" : "Unsubscribe from marketing emails";
-    html += `<p style="margin:32px 0 0;color:#6b7280;font-size:12px;text-align:center"><a href="${unsubscribeUrl}" style="color:#6b7280">${label}</a></p>`;
+  if (appendUnsubscribeLink) {
+    html += `<p style="margin:32px 0 0;color:#6b7280;font-size:12px;text-align:center"><a href="${unsubscribeUrl}" style="color:#6b7280">Unsubscribe from product updates</a></p>`;
   }
   return { subject, html };
 }
