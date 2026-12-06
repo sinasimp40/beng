@@ -105,28 +105,58 @@ type PreviewSize = 390 | 768 | 1280;
 type EmailPreviewContent = { subject: string; html: string };
 
 function PreviewSizeControls({ width, onWidthChange, onFullScreen }: { width: number; onWidthChange: (value: number) => void; onFullScreen?: () => void }) {
+  const [widthInput, setWidthInput] = useState(String(width));
   const presets: { label: string; width: PreviewSize; icon: typeof Monitor }[] = [
     { label: "Desktop", width: 1280, icon: Monitor },
     { label: "Tablet", width: 768, icon: Tablet },
     { label: "Mobile", width: 390, icon: Smartphone },
   ];
-  return <div className="flex flex-wrap items-center gap-2">
-    <div className="inline-flex rounded-md border p-1" role="group" aria-label="Preview device size">
-      {presets.map(({ label, width: presetWidth, icon: Icon }) => <Button key={label} type="button" size="sm" variant={width === presetWidth ? "default" : "ghost"} aria-label={`${label} preview, ${presetWidth} pixels`} title={`${label} preview (${presetWidth}px)`} onClick={() => onWidthChange(presetWidth)} className="gap-1.5"><Icon className="h-4 w-4" /><span>{label}</span></Button>)}
+  useEffect(() => setWidthInput(String(width)), [width]);
+
+  const commitWidth = () => {
+    const parsedWidth = Number(widthInput);
+    const nextWidth = Number.isFinite(parsedWidth) && parsedWidth > 0
+      ? Math.max(320, Math.min(1440, Math.round(parsedWidth)))
+      : width;
+    setWidthInput(String(nextWidth));
+    if (nextWidth !== width) onWidthChange(nextWidth);
+  };
+
+  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-2.5 shadow-sm">
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="px-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Responsive viewport</span>
+      <div className="inline-flex w-fit rounded-lg bg-muted/70 p-1" role="group" aria-label="Preview device size">
+        {presets.map(({ label, width: presetWidth, icon: Icon }) => <Button key={label} type="button" size="sm" variant={width === presetWidth ? "default" : "ghost"} aria-label={`${label} preview, ${presetWidth} pixels`} aria-pressed={width === presetWidth} title={`${label} preview (${presetWidth}px)`} onClick={() => onWidthChange(presetWidth)} className="h-8 gap-1.5 px-2.5 text-xs"><Icon className="h-3.5 w-3.5" /><span>{label}</span></Button>)}
+      </div>
     </div>
-    <label className="flex min-w-40 flex-1 items-center gap-2 text-xs text-muted-foreground">
-      <span className="sr-only">Preview width</span>
-      <input aria-label="Preview width" type="range" min={320} max={1440} step={10} value={width} onChange={event => onWidthChange(Number(event.target.value))} className="min-w-20 flex-1 accent-primary" />
-      <output className="w-14 text-right font-mono tabular-nums">{width}px</output>
-    </label>
-    {onFullScreen && <Button type="button" size="icon" variant="outline" aria-label="Open full-screen preview" title="Open full-screen preview" onClick={onFullScreen}><Maximize className="h-4 w-4" /></Button>}
+    <div className="flex items-end gap-2">
+      <label className="grid gap-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+        Width
+        <span className="flex h-9 items-center rounded-md border bg-background px-2 focus-within:ring-2 focus-within:ring-ring">
+          <input aria-label="Preview width in pixels" type="number" min={320} max={1440} step={1} value={widthInput} onChange={event => setWidthInput(event.target.value)} onBlur={commitWidth} onKeyDown={event => event.key === "Enter" && event.currentTarget.blur()} className="w-[4.5rem] bg-transparent text-right font-mono text-sm text-foreground outline-none" />
+          <span className="ml-1 text-[10px] normal-case tracking-normal">px</span>
+        </span>
+      </label>
+      {onFullScreen && <Button type="button" size="sm" variant="outline" aria-label="Open full-screen preview" title="Open full-screen preview" onClick={onFullScreen} className="h-9 gap-2"><Maximize className="h-4 w-4" /><span className="hidden sm:inline">Full screen</span></Button>}
+    </div>
   </div>;
 }
 
 function EmailPreviewFrame({ preview, width, fullScreen = false }: { preview: EmailPreviewContent; width: number; fullScreen?: boolean }) {
-  return <div className="max-h-full overflow-auto rounded-md border bg-muted/30 p-2">
-    <iframe title="Marketing email preview" srcDoc={preview.html} sandbox="" referrerPolicy="no-referrer" style={{ width, maxWidth: "none" }} className={`block flex-none bg-white ${fullScreen ? "h-[calc(100dvh-190px)]" : "h-[620px]"}`} />
-  </div>;
+  return <section aria-label="Rendered email preview" className={`flex min-h-0 flex-col overflow-hidden rounded-xl border bg-background shadow-sm ${fullScreen ? "h-full" : "h-[560px]"}`}>
+    <div className="flex h-10 shrink-0 items-center gap-3 border-b bg-muted/30 px-3">
+      <div className="flex shrink-0 items-center gap-1.5" aria-hidden="true"><span className="h-2.5 w-2.5 rounded-full bg-red-400" /><span className="h-2.5 w-2.5 rounded-full bg-amber-400" /><span className="h-2.5 w-2.5 rounded-full bg-emerald-400" /></div>
+      <div className="flex h-6 min-w-0 flex-1 items-center justify-center rounded-md border bg-background px-3 text-[11px] text-muted-foreground">
+        <Mail className="mr-1.5 h-3 w-3 shrink-0" /><span className="truncate">Rendered email · isolated preview</span>
+      </div>
+      <span className="hidden shrink-0 text-[10px] font-medium uppercase tracking-wider text-muted-foreground sm:inline">Sandboxed</span>
+    </div>
+    <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden bg-slate-100 p-3 dark:bg-slate-950 sm:p-5">
+      <div className="flex h-full w-max min-w-full justify-center">
+        <iframe title="Marketing email preview" srcDoc={preview.html} sandbox="" referrerPolicy="no-referrer" style={{ width, maxWidth: "none" }} className="block h-full shrink-0 border-0 bg-white shadow-lg" />
+      </div>
+    </div>
+  </section>;
 }
 
 export function MailMarketing() {
@@ -295,7 +325,7 @@ export function MailMarketing() {
       <div className="space-y-6"><Card><CardHeader><CardTitle className="text-base">Preview</CardTitle></CardHeader><CardContent>{preview ? <div className="space-y-3"><p className="rounded-md bg-muted/40 p-3 text-sm"><span className="text-muted-foreground">Subject: </span>{preview.subject}</p><PreviewSizeControls width={previewWidth} onWidthChange={setPreviewWidth} onFullScreen={() => setPreviewFullScreen(true)} /><EmailPreviewFrame preview={preview} width={previewWidth} /></div> : <div className="flex min-h-[220px] flex-col items-center justify-center text-center text-sm text-muted-foreground"><Eye className="mb-3 h-8 w-8 opacity-40" /><p>Save a draft, then preview it here.</p></div>}</CardContent></Card><Card><CardHeader><CardTitle className="text-base">Delivery estimate</CardTitle></CardHeader><CardContent className="space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">Recipients</span><span className="font-semibold">{activeCampaign?.recipientCount || 0}</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Selected statuses</span><span className="text-right font-medium">{form.targetStatuses.map(statusLabel).join(", ") || "None"}</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Minimum interval</span><span>{form.sendDelaySeconds}s</span></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">Approx. total time</span><span>{activeCampaign?.recipientCount ? `${Math.ceil((activeCampaign.recipientCount * Number(form.sendDelaySeconds)) / 60)} min+` : "—"}</span></div></CardContent></Card></div>
     </div>
 
-    <Dialog open={previewFullScreen} onOpenChange={setPreviewFullScreen}><DialogContent className="flex h-[96dvh] w-[98vw] max-w-none flex-col gap-3 overflow-hidden p-4 sm:rounded-md"><DialogHeader className="shrink-0 pr-10"><DialogTitle>Email preview</DialogTitle><p className="text-sm text-muted-foreground">{preview?.subject ? `Subject: ${preview.subject}` : ""}</p></DialogHeader>{preview && <><PreviewSizeControls width={previewWidth} onWidthChange={setPreviewWidth} /><div className="min-h-0 flex-1 overflow-auto"><EmailPreviewFrame preview={preview} width={previewWidth} fullScreen /></div></>}</DialogContent></Dialog>
+    <Dialog open={previewFullScreen} onOpenChange={setPreviewFullScreen}><DialogContent className="flex h-[96dvh] w-[98vw] max-w-none flex-col gap-3 overflow-hidden p-4 sm:rounded-md"><DialogHeader className="shrink-0 pr-10"><DialogTitle>Email preview</DialogTitle><p className="text-sm text-muted-foreground">{preview?.subject ? `Subject: ${preview.subject}` : ""}</p></DialogHeader>{preview && <><PreviewSizeControls width={previewWidth} onWidthChange={setPreviewWidth} /><div className="min-h-0 flex-1"><EmailPreviewFrame preview={preview} width={previewWidth} fullScreen /></div></>}</DialogContent></Dialog>
 
     <Card><CardHeader><CardTitle className="flex items-center gap-2"><RefreshCw className="h-5 w-5 text-primary" />Campaign history</CardTitle><p className="text-sm text-muted-foreground">Campaigns are paginated. Draft, prepared, and paused recipients can be adjusted. Cancelled or failed campaigns allow recipient-list cleanup only.</p></CardHeader><CardContent>{isLoading ? <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div> : campaigns.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No campaigns yet.</p> : <><div className="space-y-3">{visibleCampaigns.map(campaign => <div key={campaign.id} className={`grid gap-3 rounded-lg border p-4 lg:grid-cols-[minmax(0,1.4fr)_auto_auto_auto] lg:items-center ${selectedCampaignId === campaign.id ? "border-primary/60 bg-primary/5" : ""}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="truncate font-medium">{campaign.name}</p><Badge variant={campaign.status === "sending" ? "default" : campaign.status === "completed" ? "secondary" : "outline"}>{campaign.status}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{campaign.sentCount} sent · {campaign.failedCount} failed · {campaign.recipientCount} recipients · updated {new Date(campaign.updatedAt).toLocaleString()}</p></div><Button variant="outline" size="sm" onClick={() => loadCampaign(campaign)} disabled={campaign.status !== "draft"} title={campaign.status !== "draft" ? "Only draft content can be edited" : "Edit draft"}>Edit draft</Button><div className="flex flex-wrap gap-2">{campaign.status === "prepared" && <Button size="sm" onClick={() => setStartTarget(campaign)} className="gap-1"><Play className="h-3.5 w-3.5" />Start</Button>}{campaign.status === "sending" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "pause" })} className="gap-1"><Pause className="h-3.5 w-3.5" />Pause</Button>}{campaign.status === "paused" && <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: campaign.id, action: "resume" })} className="gap-1"><Play className="h-3.5 w-3.5" />Resume</Button>}</div><div className="flex flex-wrap gap-1"><Button size="sm" variant="ghost" onClick={() => { selectCampaign(campaign); requestAnimationFrame(() => document.getElementById("marketing-recipients")?.scrollIntoView({ behavior: "smooth", block: "start" })); }} className="gap-1"><Users className="h-3.5 w-3.5" />Recipients</Button>{["draft", "prepared", "paused", "sending"].includes(campaign.status) && <Button size="sm" variant="ghost" onClick={() => actionMutation.mutate({ id: campaign.id, action: "cancel" })} className="gap-1 text-destructive"><Square className="h-3.5 w-3.5" />Cancel</Button>}<Button size="sm" variant="ghost" aria-label={`Delete ${campaign.name}`} title={campaign.status === "sending" ? "Pause or cancel sending before deleting" : "Delete campaign"} disabled={campaign.status === "sending"} onClick={() => setDeleteTarget(campaign)} className="text-destructive"><Trash2 className="h-3.5 w-3.5" /></Button></div></div>)}</div><AdminPagination page={Math.min(campaignPage, campaignPages)} pageSize={pageSize} total={campaigns.length} label="campaigns" onPageChange={setCampaignPage} /></>}</CardContent></Card>
 
