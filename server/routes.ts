@@ -16,7 +16,7 @@ import { exportDatabase, importDatabase, generateJobId, encryptToken, decryptTok
 import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, sendCreditTopupNotification, sendReferralVisitNotification } from "./services/telegramService";
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
-import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct } from "./mirai";
+import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, getMiraiPackagesForAccessCatalog, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct, publicMiraiPackageMetadata } from "./mirai";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
@@ -26,7 +26,7 @@ import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-ac
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
 import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
-import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
+import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
 
 const usageCookieNames = new Set<string>();
 
@@ -402,20 +402,14 @@ const marketingCampaignInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   subject: z.string().trim().min(1).max(200),
   htmlContent: z.string().trim().min(1).max(100_000),
-  productIds: z.array(z.string().min(1).max(200)).min(1).max(50),
+  // An empty product list is an intentional custom-template campaign. Product
+  // campaigns still validate every selected id below.
+  productIds: z.array(z.string().min(1).max(200)).max(50),
   targetStatuses: z.array(z.enum(MARKETING_STATUSES)).min(1).max(MARKETING_STATUSES.length),
   sendDelaySeconds: z.number().int().min(30).max(3600),
   dailyLimit: z.number().int().min(1).max(500),
   consentAcknowledged: z.boolean(),
 });
-
-function sanitizeMarketingHtml(html: string): string {
-  return html
-    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*\/?>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(href|src)\s*=\s*(['"])\s*javascript:[\s\S]*?\2/gi, "$1=\"#\"");
-}
 
 async function ensureMarketingOrigin(req: Request): Promise<string | null> {
   const existing = await marketingOrigin();
@@ -2537,10 +2531,10 @@ export async function registerRoutes(
   // reseller credential entirely on the server side.
   app.get("/api/access/catalog", async (_req, res) => {
     try {
-      const [packages, storeProducts] = await Promise.all([getMiraiPackages(), storage.getAllProducts()]);
+      const [{ packages, stale, fetchedAt }, storeProducts] = await Promise.all([getMiraiPackagesForAccessCatalog(), storage.getAllProducts()]);
       res.json(packages.map(pkg => {
         const product = storeProducts.find(item => item.providerPackageCode === pkg.code);
-        return { code: pkg.code, group: product?.category || providerCategory(pkg.group), name: product?.name || providerProductName(pkg), quotaTokens: pkg.quota_tokens, durationSeconds: pkg.duration_seconds, models: pkg.models || [], priceUsd: product?.price, available: Boolean(product?.enabled === 1 && product?.providerAvailable !== 0) };
+        return { ...publicMiraiPackageMetadata(pkg), code: pkg.code, group: product?.category || providerCategory(pkg.group), name: product?.name || providerProductName(pkg), quotaTokens: pkg.quota_tokens, durationSeconds: pkg.duration_seconds, models: pkg.models || [], priceUsd: product?.price, available: Boolean(product?.enabled === 1 && product?.providerAvailable !== 0), stale, fetchedAt };
       }));
     } catch {
       res.status(503).json({ error: "Access catalog is temporarily unavailable" });
@@ -2566,6 +2560,7 @@ export async function registerRoutes(
         const product = productsByCode.get(pkg.code);
         const group = pkg.group || product?.category || providerCategory(pkg.group);
         return {
+          ...publicMiraiPackageMetadata(pkg),
           code: pkg.code,
           group,
           name: product?.name || providerProductName(pkg),
@@ -2584,13 +2579,17 @@ export async function registerRoutes(
           memberships.set(model, groups);
         }
       }
-      const models = catalog.models.map(model => ({
-        id: model.model,
-        ratio: model.ratio,
-        active: typeof model.active === "boolean" ? model.active : null,
-        groups: [...(memberships.get(model.model) || [])],
-      }));
-      res.json({ models, plans, businessDay: catalog.business_day || null });
+      const models = catalog.models.map(model => {
+        const upstreamGroups = Array.isArray(model.groups) ? model.groups.filter((group): group is string => typeof group === "string") : [];
+        return {
+          ...model,
+          id: model.model,
+          ratio: model.ratio,
+          active: typeof model.active === "boolean" ? model.active : null,
+          groups: [...new Set([...upstreamGroups, ...(memberships.get(model.model) || [])])],
+        };
+      });
+      res.json({ models, plans, businessDay: catalog.business_day || null, stale: catalog.stale === true, fetchedAt: catalog.fetched_at || null });
     } catch {
       res.status(503).json({ error: "Model catalog is temporarily unavailable" });
     }
@@ -3797,10 +3796,12 @@ export async function registerRoutes(
         htmlContent: sanitizeMarketingHtml(String(req.body?.htmlContent || "")),
       });
       const productIds = [...new Set(input.productIds)];
-      const selected = await db.select().from(products).where(inArray(products.id, productIds));
-      if (selected.length !== productIds.length) return res.status(400).json({ error: "One or more selected products no longer exist" });
-      if (selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) {
-        return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+      if (productIds.length) {
+        const selected = await db.select().from(products).where(inArray(products.id, productIds));
+        if (selected.length !== productIds.length) return res.status(400).json({ error: "One or more selected products no longer exist" });
+        if (selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) {
+          return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+        }
       }
       const auth = getRequestSession(req);
       const [campaign] = await db.insert(marketingCampaigns).values({
@@ -3836,8 +3837,10 @@ export async function registerRoutes(
       }
       if (input.productIds) {
         const productIds = [...new Set(input.productIds)];
-        const selected = await db.select().from(products).where(inArray(products.id, productIds));
-        if (selected.length !== productIds.length || selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+        if (productIds.length) {
+          const selected = await db.select().from(products).where(inArray(products.id, productIds));
+          if (selected.length !== productIds.length || selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+        }
         updates.productIds = JSON.stringify(productIds);
       }
       if (input.targetStatuses) updates.targetStatuses = JSON.stringify(input.targetStatuses);

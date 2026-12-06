@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import postcss from "postcss";
 import { db } from "../db";
 import { emailService } from "../email";
 import { storage } from "../storage";
@@ -46,6 +47,59 @@ function escapeHtml(value: unknown): string {
     "'": "&#39;",
     '"': "&quot;",
   }[character]!));
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&#(?:x([\da-f]{1,8})|(\d{1,10}));?/gi, (_entity, hex: string | undefined, decimal: string | undefined) => {
+      const point = Number.parseInt(hex || decimal || "0", hex ? 16 : 10);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
+    })
+    .replace(/&colon;?/gi, ":").replace(/&tab;?/gi, "\t").replace(/&newline;?/gi, "\n")
+    .replace(/&quot;?/gi, '"').replace(/&apos;?/gi, "'").replace(/&amp;?/gi, "&").replace(/&lt;?/gi, "<").replace(/&gt;?/gi, ">");
+}
+
+function sanitizeMarketingCss(css: string): string {
+  try {
+    const root = postcss.parse(css, { from: undefined });
+    root.walkAtRules(rule => {
+      const normalizedName = rule.name.replace(/\\([\da-f]{1,6})\s?|\\(.)/gi, (_escape, hex: string | undefined, character: string | undefined) => hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : character || "").toLowerCase();
+      if (["import", "charset", "namespace"].includes(normalizedName)) rule.remove();
+    });
+    root.walkDecls(declaration => {
+      const normalized = declaration.value
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\\([\da-f]{1,6})\s?|\\(.)/gi, (_escape, hex: string | undefined, character: string | undefined) => hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : character || "")
+        .replace(/[\u0000-\u0020\u007f]+/g, "")
+        .toLowerCase();
+      const property = declaration.prop.replace(/\\([\da-f]{1,6})\s?|\\(.)/gi, (_escape, hex: string | undefined, character: string | undefined) => hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : character || "").toLowerCase();
+      if (["behavior", "-moz-binding"].includes(property) || /expression\(|javascript:|vbscript:|file:|data:/.test(normalized)) declaration.remove();
+    });
+    return root.toString();
+  } catch {
+    return "";
+  }
+}
+
+// Marketing HTML is rendered in an admin preview and sent to third-party mail
+// clients. Keep custom templates useful (tables, inline CSS, style blocks) but
+// never allow executable markup, event handlers, or javascript URLs through.
+export function sanitizeMarketingHtml(html: string): string {
+  return html
+    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+    .replace(/<\s*(script|iframe|object|embed|form|input|textarea|select|button|meta|link)\b[^>]*\/?>/gi, "")
+    .replace(/([\s/])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "$1")
+    .replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (_match, attributes: string, css: string) => `<style${attributes}>${sanitizeMarketingCss(css)}</style>`)
+    .replace(/(\s)style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (_match, space: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+      const safeCss = sanitizeMarketingCss(decodeHtmlEntities(doubleQuoted ?? singleQuoted ?? unquoted ?? ""));
+      return `${space}style="${safeCss.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`;
+    })
+    .replace(/\b(href|src|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (attribute, name: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+      const value = doubleQuoted ?? singleQuoted ?? unquoted ?? "";
+      const decoded = decodeHtmlEntities(value);
+      const normalized = decoded.replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+      return /^(?:javascript|vbscript|data|file):/.test(normalized) ? `${name}="#"` : attribute;
+    });
 }
 
 export async function marketingOrigin(): Promise<string | null> {
@@ -155,14 +209,16 @@ export async function renderMarketingEmail(campaign: MarketingCampaign, recipien
     themeColor: "#0f766e",
     themeRgba: "rgba(15,118,110,.12)",
   };
-  let html = campaign.htmlContent;
+  let html = sanitizeMarketingHtml(campaign.htmlContent);
+  const includesUnsubscribeLink = /<a\b[^>]*\bhref\s*=\s*(?:(["'])\s*\{\{unsubscribeUrl\}\}\s*\1|\{\{unsubscribeUrl\}\}(?=\s|>))/i.test(html);
   let subject = campaign.subject;
   for (const [key, value] of Object.entries(values)) {
     html = html.replace(new RegExp(`{{${key}}}`, "g"), value);
     subject = subject.replace(new RegExp(`{{${key}}}`, "g"), value);
   }
-  if (!/{{unsubscribeUrl}}/.test(campaign.htmlContent)) {
-    html += `<p style="margin:32px 0 0;color:#6b7280;font-size:12px;text-align:center"><a href="${unsubscribeUrl}" style="color:#6b7280">Unsubscribe from product updates</a></p>`;
+  if (!includesUnsubscribeLink) {
+    const label = parseStringArray(campaign.productIds).length ? "Unsubscribe from product updates" : "Unsubscribe from marketing emails";
+    html += `<p style="margin:32px 0 0;color:#6b7280;font-size:12px;text-align:center"><a href="${unsubscribeUrl}" style="color:#6b7280">${label}</a></p>`;
   }
   return { subject, html };
 }

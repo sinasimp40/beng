@@ -3,9 +3,45 @@ import { describe, it } from "node:test";
 import { buildCreditSetup, creditApps } from "@shared/credit-access";
 import { buildClaudeDesktopConfig } from "@shared/claude-desktop";
 import { checkAccessProviders } from "./access-key-detection";
-import { creditGatewayPath, isMiraiSubCode, MIRAI_SUB_CODE_PATTERN, normalizeCreditHistory, parseMiraiSubHistory } from "./miraisub";
+import { creditGatewayPath, getMiraiSubCatalog, isMiraiSubCode, MIRAI_SUB_CODE_PATTERN, normalizeCreditHistory, parseMiraiSubHistory } from "./miraisub";
+import { creditCatalogSchema } from "@shared/credit-access";
 
 const models = ["claude-opus-test", "claude-sonnet-test", "claude-haiku-test", "gpt-test-small", "gpt-test-medium"];
+
+it("preserves additional credit catalog fields and serves its last good response on outage", async t => {
+  let now = Date.now();
+  let calls = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls > 1) throw new Error("portal unavailable");
+    return Response.json({
+      plans: [{ id: "test-plan", family: "claude", usd: 5, days: 30, included_requests: 100 }],
+      models: {
+        claude: [{ id: "claude-test", input: 1, output: 2, context: 1000, cache_write_10m: 0.5 }],
+        gpt: [],
+      },
+      defaults: {},
+    });
+  });
+  const current = await getMiraiSubCatalog();
+  assert.equal(current.models.claude[0].cache_write_10m, 0.5);
+  assert.equal(current.plans[0].included_requests, 100);
+  assert.equal(current.stale, false);
+  now += 16_000;
+  const fallback = await getMiraiSubCatalog();
+  assert.equal(fallback.stale, true);
+  assert.equal(fallback.models.claude[0].cache_write_10m, 0.5);
+});
+
+it("accepts extra upstream model and plan metadata instead of stripping it", () => {
+  const parsed = creditCatalogSchema.parse({
+    plans: [{ id: "test-plan", family: "gpt", usd: 5, days: 7, note: "plan detail" }],
+    models: { claude: [], gpt: [{ id: "gpt-test", input: 1, output: 2, context: 1000, reasoning: true }] },
+  });
+  assert.equal(parsed.plans[0].note, "plan detail");
+  assert.equal(parsed.models.gpt[0].reasoning, true);
+});
 
 describe("MS access-code detection", () => {
   it("accepts the documented MS redemption format", () => {

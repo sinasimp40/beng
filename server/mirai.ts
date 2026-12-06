@@ -144,6 +144,7 @@ export interface MiraiCatalogModel {
   model: string;
   ratio: number;
   active?: boolean;
+  [key: string]: unknown;
 }
 
 export interface MiraiCatalogPackage {
@@ -153,30 +154,107 @@ export interface MiraiCatalogPackage {
   quota_tokens?: number;
   duration_seconds?: number;
   models?: string[];
+  custom_quantity?: boolean;
+  min_quantity?: number;
+  max_quantity?: number;
+  preset_quantities?: number[];
+  daily_limit?: number;
+  sold_today?: number;
+  remaining_today?: number;
+  unlimited?: boolean;
+  [key: string]: unknown;
 }
 
 export interface MiraiModelCatalog {
   business_day?: string;
   models: MiraiCatalogModel[];
   packages?: MiraiCatalogPackage[];
+  stale?: boolean;
+  fetched_at?: string;
+  [key: string]: unknown;
+}
+
+const privatePackageField = /(?:reseller|wholesale|supplier|price|cost|margin|balance|secret|credential|authorization|api[_-]?key|private)/i;
+export function publicMiraiPackageMetadata(value: unknown): Record<string, unknown> {
+  const sanitize = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(sanitize);
+    if (!item || typeof item !== "object") return item;
+    return Object.fromEntries(Object.entries(item).filter(([key]) => !privatePackageField.test(key)).map(([key, nested]) => [key, sanitize(nested)]));
+  };
+  return sanitize(value) as Record<string, unknown>;
+}
+
+let modelCatalogCache: { value: MiraiModelCatalog; at: number; fetchedAt: string } | undefined;
+let modelCatalogRequest: Promise<MiraiModelCatalog> | undefined;
+
+function isMiraiModelCatalog(value: unknown): value is MiraiModelCatalog {
+  if (!value || typeof value !== "object") return false;
+  const catalog = value as Record<string, unknown>;
+  if (!Array.isArray(catalog.models) || catalog.models.some(model => {
+    if (!model || typeof model !== "object") return true;
+    const item = model as Record<string, unknown>;
+    return typeof item.model !== "string" || !item.model.trim() || typeof item.ratio !== "number" || !Number.isFinite(item.ratio) || item.ratio < 0 || item.active != null && typeof item.active !== "boolean";
+  })) return false;
+  if (catalog.packages !== undefined && (!Array.isArray(catalog.packages) || catalog.packages.some(pkg => {
+    if (!pkg || typeof pkg !== "object") return true;
+    const item = pkg as Record<string, unknown>;
+    return typeof item.code !== "string" || !item.code.trim() || typeof item.name !== "string" || !item.name.trim() || item.models != null && (!Array.isArray(item.models) || item.models.some(model => typeof model !== "string"));
+  }))) return false;
+  return true;
 }
 
 // Public upstream catalog. No reseller credential is sent to this endpoint.
 // Package membership and BuyBit selling state are still resolved server-side.
 export async function getMiraiModelCatalog(): Promise<MiraiModelCatalog> {
-  const response = await fetch(MIRAI_PUBLIC_API_URL + "/mirai/catalog", {
-    headers: { Accept: "application/json", "User-Agent": "BuyBit-Access-Catalog/1.0" },
-    signal: AbortSignal.timeout(15000),
-  });
-  const payload = await response.json().catch(() => null) as MiraiResponse<MiraiModelCatalog> | null;
-  if (!response.ok || !payload?.success || !payload.data?.models) {
-    throw new MiraiRequestError(payload?.message || payload?.error || "Model catalog unavailable", response.status);
+  const now = Date.now();
+  if (modelCatalogCache && now - modelCatalogCache.at < 15_000) {
+    return { ...modelCatalogCache.value, stale: false, fetched_at: modelCatalogCache.fetchedAt };
   }
-  return payload.data;
+  if (!modelCatalogRequest) modelCatalogRequest = (async () => {
+    try {
+      const response = await fetch(MIRAI_PUBLIC_API_URL + "/mirai/catalog", {
+        headers: { Accept: "application/json", "User-Agent": "BuyBit-Access-Catalog/1.0" },
+        signal: AbortSignal.timeout(15000),
+      });
+      const payload = await response.json().catch(() => null) as MiraiResponse<MiraiModelCatalog> | null;
+      if (!response.ok || !payload?.success || !isMiraiModelCatalog(payload.data)) {
+        throw new MiraiRequestError(payload?.message || payload?.error || "Model catalog unavailable", response.status);
+      }
+      const fetchedAt = new Date().toISOString();
+      modelCatalogCache = { value: payload.data, at: Date.now(), fetchedAt };
+      return { ...payload.data, stale: false, fetched_at: fetchedAt };
+    } catch (error) {
+      // A transient upstream outage must not erase the last known ratios and
+      // model list from the redeem page. The next successful poll replaces it.
+      if (modelCatalogCache) return { ...modelCatalogCache.value, stale: true, fetched_at: modelCatalogCache.fetchedAt };
+      throw error;
+    }
+  })().finally(() => { modelCatalogRequest = undefined; });
+  return modelCatalogRequest;
 }
 
 export async function getMiraiPackages() {
   return request<MiraiPackage[]>("/packages");
+}
+
+let publicPackageCache: { value: MiraiPackage[]; at: number } | undefined;
+let publicPackageRequest: Promise<MiraiPackage[]> | undefined;
+/** Customer catalog reads may use stale data during a short reseller outage. */
+export async function getMiraiPackagesForAccessCatalog(): Promise<{ packages: MiraiPackage[]; stale: boolean; fetchedAt: string | null }> {
+  if (publicPackageCache && Date.now() - publicPackageCache.at < 15_000) {
+    return { packages: publicPackageCache.value, stale: false, fetchedAt: new Date(publicPackageCache.at).toISOString() };
+  }
+  if (!publicPackageRequest) publicPackageRequest = getMiraiPackages().then(packages => {
+    publicPackageCache = { value: packages, at: Date.now() };
+    return packages;
+  }).finally(() => { publicPackageRequest = undefined; });
+  try {
+    const packages = await publicPackageRequest;
+    return { packages, stale: false, fetchedAt: new Date(publicPackageCache?.at || Date.now()).toISOString() };
+  } catch (error) {
+    if (publicPackageCache) return { packages: publicPackageCache.value, stale: true, fetchedAt: new Date(publicPackageCache.at).toISOString() };
+    throw error;
+  }
 }
 
 export async function saveMiraiApiKey(apiKey: string) {

@@ -126,14 +126,22 @@ export function normalizeCreditHistory(item: MiraiSubHistoryItem) {
 function sanitizeMiraiSubCatalog(value: CreditCatalog): CreditCatalog {
   return { ...value, plans: value.plans.map(({ source: _source, ...plan }) => plan) };
 }
-let catalogCache: { value: CreditCatalog; at: number } | undefined;
+let catalogCache: { value: CreditCatalog; at: number; fetchedAt: string } | undefined;
 let catalogRequest: Promise<CreditCatalog> | undefined;
 export async function getMiraiSubCatalog(): Promise<CreditCatalog> {
-  if (catalogCache && Date.now() - catalogCache.at < 30000) return catalogCache.value;
+  if (catalogCache && Date.now() - catalogCache.at < 15000) return { ...catalogCache.value, stale: false, fetched_at: catalogCache.fetchedAt };
   if (!catalogRequest) catalogRequest = (async () => {
-    const response = await fetch(`${PORTAL_ORIGIN}/api/catalog`, { headers: { Accept: "application/json", "User-Agent": "BuyBit-Access-Catalog/1.0" }, redirect: "error", signal: AbortSignal.timeout(15000) });
-    const value = sanitizeMiraiSubCatalog(await jsonResponse(response, creditCatalogSchema));
-    catalogCache = { value, at: Date.now() }; return value;
+    try {
+      const response = await fetch(`${PORTAL_ORIGIN}/api/catalog`, { headers: { Accept: "application/json", "User-Agent": "BuyBit-Access-Catalog/1.0" }, redirect: "error", signal: AbortSignal.timeout(15000) });
+      const value = sanitizeMiraiSubCatalog(await jsonResponse(response, creditCatalogSchema));
+      const fetchedAt = new Date().toISOString();
+      catalogCache = { value, at: Date.now(), fetchedAt };
+      return { ...value, stale: false, fetched_at: fetchedAt };
+    } catch (error) {
+      // Serve the last valid table during a transient portal outage.
+      if (catalogCache) return { ...catalogCache.value, stale: true, fetched_at: catalogCache.fetchedAt };
+      throw error;
+    }
   })().finally(() => { catalogRequest = undefined; });
   return catalogRequest;
 }

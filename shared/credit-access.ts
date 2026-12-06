@@ -10,12 +10,16 @@ export const creditModelSchema = z.object({
   cache_write_1h: z.number().nonnegative().nullable().optional(), context: z.number().nonnegative(),
   max_output: z.number().nonnegative().optional(),
   long: z.object({ above: z.number().nonnegative(), input: z.number().nonnegative(), output: z.number().nonnegative(), cache_read: z.number().nonnegative().nullable().optional() }).nullable().optional(),
-});
+}).passthrough();
+export const creditCatalogPlanSchema = z.object({
+  id: z.string(), family: creditFamilySchema, usd: z.number().nonnegative(), days: z.number().positive(), source: z.string().optional(),
+}).passthrough();
 export const creditCatalogSchema = z.object({
-  plans: z.array(z.object({ id: z.string(), family: creditFamilySchema, usd: z.number().nonnegative(), days: z.number().positive(), source: z.string().optional() })),
+  plans: z.array(creditCatalogPlanSchema),
   models: z.object({ claude: z.array(creditModelSchema), gpt: z.array(creditModelSchema) }),
   defaults: z.object({ claude: z.record(z.string()).optional(), gpt: z.record(z.string()).optional() }).optional(),
-});
+  stale: z.boolean().optional(), fetched_at: z.string().optional(),
+}).passthrough();
 export type CreditCatalog = z.infer<typeof creditCatalogSchema>;
 export type CreditModel = z.infer<typeof creditModelSchema>;
 

@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
-const { marketingEmailBlockReason, EDITABLE_MARKETING_STATUSES, MANAGEABLE_MARKETING_RECIPIENT_STATUSES, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards } = await import("./services/marketingService");
+const { marketingEmailBlockReason, EDITABLE_MARKETING_STATUSES, MANAGEABLE_MARKETING_RECIPIENT_STATUSES, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards, sanitizeMarketingHtml } = await import("./services/marketingService");
+
+describe("custom marketing templates", () => {
+  it("keeps CSS while removing executable markup and handlers", () => {
+    const html = sanitizeMarketingHtml('<style>.notice{color:red}</style><div onclick="alert(1)">Hi</div><script>alert(2)</script><a href="javascript:alert(3)">Open</a>');
+    assert.match(html, /\.notice\{color:red\}/);
+    assert.doesNotMatch(html, /script|onclick|alert\(2\)/i);
+    assert.match(html, /href="#"/);
+  });
+
+  it("rejects entity-obfuscated script links and unsafe CSS while keeping normal styling", () => {
+    const html = sanitizeMarketingHtml('<style>@import url("https://tracker.example/x.css");.notice{color:red;background-image:url(javascript:alert(1))}.safe{font-weight:bold}</style><a href="java&#x73;cript:alert(1)">Open</a><p style="color:blue;behavior:url(#default#xss);font-size:14px;background-image:u&#x72;l(javascript:alert(2))">Hi</p>');
+    assert.doesNotMatch(html, /@import|javascript:|behavior:/i);
+    assert.match(html, /href="#"/);
+    assert.match(html, /color:red/);
+    assert.match(html, /font-weight:bold/);
+    assert.match(html, /font-size:14px/);
+  });
+});
 
 describe("marketing product imagery", () => {
   it("makes locally hosted uploads absolute for email clients", () => {

@@ -3,7 +3,43 @@ import { describe, it } from "node:test";
 // The pure helper tests do not use the database, but the module also wires
 // storage at import time. Set a non-connecting placeholder URL for that setup.
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
-const { miraiCodes, miraiPackageStock, providerDefaultPrice, providerProductName, providerStock, isMiraiProduct } = await import("./mirai");
+const { getMiraiModelCatalog, miraiCodes, miraiPackageStock, providerDefaultPrice, providerProductName, providerStock, isMiraiProduct, publicMiraiPackageMetadata } = await import("./mirai");
+
+it("keeps the last successful token catalog and its newly added fields during an outage", async t => {
+  let now = Date.now();
+  let calls = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 2) return Response.json({ success: true, data: { models: [{ model: "broken-model", ratio: "not-a-number" }] } });
+    if (calls > 2) throw new Error("provider unavailable");
+    return Response.json({ success: true, data: {
+      models: [{ model: "model-test", ratio: 3, active: true, release_note: "new field" }],
+      packages: [{ code: "pkg-test", name: "Test", custom_quantity: true, min_quantity: 25 }],
+    } });
+  });
+  const current = await getMiraiModelCatalog();
+  assert.equal(current.models[0].release_note, "new field");
+  assert.equal(current.packages?.[0].min_quantity, 25);
+  assert.equal(current.stale, false);
+  now += 16_000;
+  const fallback = await getMiraiModelCatalog();
+  assert.equal(fallback.stale, true);
+  assert.equal(fallback.models[0].ratio, 3);
+  assert.equal(fallback.models[0].release_note, "new field");
+});
+
+it("preserves public package details without exposing reseller prices or credentials", () => {
+  const result = publicMiraiPackageMetadata({
+    code: "pkg-test", name: "Test", quota_tokens: 1000, custom_quantity: true, min_quantity: 5,
+    reseller_price_vnd: 25000, retail_price_vnd: 30000, api_key: "private", credentials: { password: "private" },
+    settings: { supplier_cost: 10, allowed_models: ["model-a"] },
+  });
+  assert.deepEqual(result, {
+    code: "pkg-test", name: "Test", quota_tokens: 1000, custom_quantity: true, min_quantity: 5,
+    settings: { allowed_models: ["model-a"] },
+  });
+});
 
 describe("Mirai reseller helpers", () => {
   it("uses the plural redeem_codes list in full", () => {
