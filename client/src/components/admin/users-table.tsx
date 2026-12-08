@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useOrderUpdates } from "@/hooks/use-order-updates";
-import { Search, Users, Eye, Package, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards } from "lucide-react";
+import { Search, Users, Eye, Package, Calendar, Ban, Key, Mail, MoreHorizontal, CheckCircle, Trash2, WalletCards, Plus, Minus } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Order, SafeUser, AdminUserDetails } from "@shared/schema";
 import { AdminPagination } from "@/components/admin/admin-pagination";
@@ -35,6 +35,7 @@ export function UsersTable() {
   const [newPassword, setNewPassword] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [creditAmount, setCreditAmount] = useState("");
+  const [creditAction, setCreditAction] = useState<"add" | "deduct">("add");
   const [creditReason, setCreditReason] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 10;
@@ -127,7 +128,8 @@ export function UsersTable() {
   const creditMutation = useMutation({
     mutationFn: async () => {
       if (!editingUser) throw new Error("Select a user");
-      const amount = creditAmount.trim();
+      const rawAmount = creditAmount.trim();
+      const amount = creditAction === "deduct" && rawAmount && !rawAmount.startsWith("-") ? `-${rawAmount}` : rawAmount;
       if (!amount) throw new Error("Enter a non-zero dollar amount");
       if (!creditReason.trim()) throw new Error("A reason is required");
       const idempotencyKey = creditIdempotencyRef.current ||= crypto.randomUUID();
@@ -402,7 +404,7 @@ export function UsersTable() {
                       >
                         <Eye className="w-4 h-4" />
                       </Button>
-                      {registeredUser && <Button size="icon" variant="ghost" title="Adjust balance" onClick={() => { creditIdempotencyRef.current = null; setEditingUser(registeredUser); setCreditAmount(""); setCreditReason(""); setEditDialog("credit"); }} data-testid={`button-adjust-credit-${registeredUser.id}`}><WalletCards className="w-4 h-4" /></Button>}
+                      {registeredUser && <Button size="sm" variant="outline" title="Adjust balance" onClick={() => { creditIdempotencyRef.current = null; setEditingUser(registeredUser); setCreditAmount(""); setCreditAction("add"); setCreditReason(""); setEditDialog("credit"); }} data-testid={`button-adjust-credit-${registeredUser.id}`}><WalletCards className="mr-1.5 w-4 h-4" />Balance</Button>}
                       {registeredUser ? (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
@@ -544,7 +546,7 @@ export function UsersTable() {
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => { creditIdempotencyRef.current = null; setEditingUser(registeredUser); setCreditAmount(""); setCreditReason(""); setEditDialog("credit"); }}><WalletCards className="w-4 h-4 mr-2" />Adjust balance</DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => { creditIdempotencyRef.current = null; setEditingUser(registeredUser); setCreditAmount(""); setCreditAction("add"); setCreditReason(""); setEditDialog("credit"); }}><WalletCards className="w-4 h-4 mr-2" />Adjust balance</DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => handleBanUser(registeredUser)} data-testid={`menu-ban-${user.email}`}>
                                   <Ban className="w-4 h-4 mr-2" />
                                   {registeredUser.banned === 1 ? "Unban User" : "Ban User"}
@@ -658,7 +660,8 @@ export function UsersTable() {
           <DialogHeader><DialogTitle className="flex items-center gap-2"><WalletCards className="w-5 h-5 text-primary" />Adjust account credit</DialogTitle></DialogHeader>
           <div className="space-y-4 py-2">
             <p className="text-sm text-muted-foreground">Adjusting <span className="font-medium text-foreground">{editingUser?.email}</span>. Positive adds credit; negative subtracts credit.</p>
-            <div className="space-y-2"><Label htmlFor="credit-adjustment">Amount in dollars</Label><Input id="credit-adjustment" type="text" inputMode="decimal" placeholder="e.g. 25.00 or -5.00" value={creditAmount} onChange={e => setCreditAmount(e.target.value)} data-testid="input-credit-adjustment" /><p className="text-xs text-muted-foreground">Use up to two decimal places, such as 1.40 or -0.50.</p></div>
+            <div className="space-y-2"><Label>Balance action</Label><div className="grid grid-cols-2 gap-2" role="group" aria-label="Balance action"><Button type="button" variant={creditAction === "add" ? "default" : "outline"} onClick={() => setCreditAction("add")}><Plus className="mr-2 h-4 w-4" />Add credit</Button><Button type="button" variant={creditAction === "deduct" ? "destructive" : "outline"} onClick={() => setCreditAction("deduct")}><Minus className="mr-2 h-4 w-4" />Deduct credit</Button></div></div>
+            <div className="space-y-2"><Label htmlFor="credit-adjustment">Amount in dollars</Label><Input id="credit-adjustment" type="text" inputMode="decimal" placeholder="e.g. 25.00" value={creditAmount} onChange={e => setCreditAmount(e.target.value.replace(/^[+-]/, ""))} data-testid="input-credit-adjustment" /><p className="text-xs text-muted-foreground">Enter up to two decimal places. Deduction cannot exceed the current balance.</p></div>
             <div className="space-y-2"><Label htmlFor="credit-reason">Reason</Label><Input id="credit-reason" placeholder="Required audit note" value={creditReason} onChange={e => setCreditReason(e.target.value)} data-testid="input-credit-reason" /></div>
             <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-muted-foreground">This changes the customer’s spendable balance immediately and is recorded in the ledger.</div>
           </div>

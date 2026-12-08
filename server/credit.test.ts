@@ -51,6 +51,26 @@ async function createProduct(price: number, stockItems: string[]) {
   return product;
 }
 
+async function createMiraiProduct(price: number, packageCode: string) {
+  const id = `credit-test-mirai-${randomUUID()}`;
+  productIds.add(id);
+  const [product] = await db.insert(products).values({
+    id,
+    name: `Mirai credit test ${id.slice(-6)}`,
+    description: "Mirai credit integration test product",
+    price,
+    category: "TEST",
+    stock: 1,
+    stockList: null,
+    enabled: 1,
+    countries: [],
+    fulfillmentProvider: "mirai",
+    providerPackageCode: packageCode,
+    providerAvailable: 1,
+  }).returning();
+  return product;
+}
+
 function newOrderId() {
   const orderId = `credit-test-order-${randomUUID()}`;
   orderIds.add(orderId);
@@ -103,6 +123,25 @@ describe("account credit integrity", () => {
     assert.equal(result.transaction.amountCents, -1);
     assert.equal((await db.select().from(users).where(eq(users.id, user.id)))[0].creditBalanceCents, 0);
     assert.equal((await db.select().from(products).where(eq(products.id, product.id)))[0].stock, 0);
+  });
+
+  it("authorizes Mirai products with credit without requiring local stock", async () => {
+    const user = await createUser(500);
+    const product = await createMiraiProduct(5, "mirai-credit-package");
+    const orderId = newOrderId();
+    const result = await creditStorage.purchaseWithCredit({
+      orderId,
+      userId: user.id,
+      lines: [{ productId: product.id, quantity: 1 }],
+      idempotencyKey: randomUUID(),
+    });
+    const [item] = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+    assert.equal(result.transaction.amountCents, -500);
+    assert.equal(result.order.paymentMethod, "credit");
+    assert.equal(result.order.status, "fulfilling");
+    assert.equal(item.providerPackageCode, "mirai-credit-package");
+    assert.equal(item.fulfilledStock, null);
+    assert.equal((await db.select().from(users).where(eq(users.id, user.id)))[0].creditBalanceCents, 0);
   });
 
   it("credits a completed gateway top-up exactly once across duplicate callbacks", async () => {

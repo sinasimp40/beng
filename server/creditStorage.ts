@@ -612,11 +612,14 @@ export class CreditStorage {
         if (!product || product.enabled !== 1) {
           throw new CreditOperationError("A selected product is no longer available", 409);
         }
-        const available = splitStock(product.stockList);
-        if (available.length < quantity) {
-          throw new InsufficientStockError(product.name, available.length, quantity);
+        const isMirai = product.fulfillmentProvider === "mirai" && Boolean(product.providerPackageCode);
+        if (!isMirai) {
+          const available = splitStock(product.stockList);
+          if (available.length < quantity) {
+            throw new InsufficientStockError(product.name, available.length, quantity);
+          }
+          deliveredById.set(productId, available.slice(0, quantity));
         }
-        deliveredById.set(productId, available.slice(0, quantity));
         totalCents += dollarsToCents(product.price) * quantity;
         totalQuantity += quantity;
       }
@@ -628,6 +631,7 @@ export class CreditStorage {
       for (const productId of productIds) {
         const product = byId.get(productId)!;
         const claimed = deliveredById.get(productId)!;
+        if (!claimed) continue;
         const remaining = splitStock(product.stockList).slice(claimed.length);
         await tx.update(products).set({
           stockList: remaining.join("\n"),
@@ -636,11 +640,15 @@ export class CreditStorage {
       }
 
       const firstProduct = byId.get(productIds[0])!;
-      const deliveredSections = productIds.map(productId => {
+      const deliveredSections = productIds.flatMap(productId => {
         const product = byId.get(productId)!;
-        const delivered = deliveredById.get(productId)!;
-        return `${product.name} (x${delivered.length})\n${delivered.join("\n")}`;
+        const delivered = deliveredById.get(productId);
+        return delivered ? [`${product.name} (x${delivered.length})\n${delivered.join("\n")}`] : [];
       });
+      const providerFor = (productId: string) => {
+        const product = byId.get(productId)!;
+        return product.fulfillmentProvider === "mirai" && product.providerPackageCode ? product.providerPackageCode : null;
+      };
       const [order] = await tx.insert(orders).values({
         orderId: params.orderId,
         userId: lockedUser.id,
@@ -666,9 +674,11 @@ export class CreditStorage {
           productName: product.name,
           quantity: quantities.get(productId)!,
           unitPrice: product.price,
-          fulfillmentStatus: "claimed",
-          fulfilledStock: deliveredById.get(productId)!.join("\n"),
-          providerPackageCode: null,
+          fulfillmentStatus: providerFor(productId) ? "pending" : "claimed",
+          fulfilledStock: deliveredById.get(productId)?.join("\n") || null,
+          providerPackageCode: providerFor(productId),
+          providerExternalOrderId: providerFor(productId) ? `${order.orderId}-${productId}` : null,
+          providerIdempotencyKey: providerFor(productId) ? randomUUID() : null,
         };
       }));
 

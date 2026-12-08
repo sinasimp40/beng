@@ -3315,9 +3315,6 @@ export async function registerRoutes(
         if (!checkoutLines.every(line => isMiraiProduct(line.product))) {
           return res.status(400).json({ error: "Mirai products must be purchased separately" });
         }
-        if (paymentMethod === "credit") {
-          return res.status(400).json({ error: "This product is not available with account credit" });
-        }
         try {
           const [balance, packages] = await Promise.all([getMiraiBalance(), getMiraiPackages()]);
           for (const line of checkoutLines) {
