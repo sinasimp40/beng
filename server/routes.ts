@@ -24,7 +24,7 @@ import { naturalProductCompare } from "@shared/product-sort";
 import { isStorefrontProduct, toPublicProduct, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
-import { authLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
+import { authLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
 
@@ -193,19 +193,15 @@ function publicAccessOrigin(req: Request): string {
   return `${req.protocol === "https" ? "https" : "http"}://${host}`;
 }
 
-function isSameOriginCheckoutRequest(req: Request): boolean {
-  // Checkout is intentionally public for guests, so authentication cannot be
-  // used as CSRF protection. Require the browser to identify this site as the
-  // request origin before contacting NOWPayments. Non-production integration
-  // tests do not send browser headers and are kept available locally.
-  if (process.env.NODE_ENV !== "production") return true;
+function isSameOriginBrowserRequest(req: Request): boolean {
+  // Require browser mutations to identify this site as their origin. This is
+  // CSRF protection, not proof against scripts that can forge HTTP headers.
   const configured = process.env.PUBLIC_APP_ORIGIN?.trim().replace(/\/+$/, "");
   const host = req.get("host")?.trim();
   const allowed = new Set<string>();
   if (configured && /^https?:\/\/[^\s/?#]+$/i.test(configured)) allowed.add(configured.toLowerCase());
-  if (host && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)) {
-    allowed.add(`https://${host}`.toLowerCase());
-    allowed.add(`http://${host}`.toLowerCase());
+  if (host && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host) && (req.protocol === "https" || req.protocol === "http")) {
+    allowed.add(`${req.protocol}://${host}`.toLowerCase());
   }
   const origin = req.get("origin")?.trim().replace(/\/+$/, "").toLowerCase();
   if (origin && allowed.has(origin)) return true;
@@ -218,6 +214,11 @@ function isSameOriginCheckoutRequest(req: Request): boolean {
     }
   }
   return false;
+}
+
+function requireSameOriginBrowserMutation(req: Request, res: Response, next: NextFunction) {
+  if (isSameOriginBrowserRequest(req)) return next();
+  return res.status(403).json({ error: "Request must come from this site" });
 }
 
 function isSuspiciousCheckoutEmail(email: string): boolean {
@@ -1114,6 +1115,9 @@ function broadcastOrderUpdate(eventType: "order_created" | "order_updated", orde
 
 // Middleware to require admin authentication
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && !isSameOriginBrowserRequest(req)) {
+    return res.status(403).json({ error: "Admin changes must come from this site" });
+  }
   const verifiedUser = (req as Request & { verifiedUser?: { role: string } }).verifiedUser;
   if (!verifiedUser) return res.status(401).json({ error: "Unauthorized" });
   if (verifiedUser.role !== "admin") return res.status(403).json({ error: "Forbidden - Admin access required" });
@@ -1199,7 +1203,7 @@ export async function registerRoutes(
   });
 
   // Authentication endpoints
-  app.post("/api/auth/register", authLimiter, checkBruteForce, async (req, res) => {
+  app.post("/api/auth/register", requireSameOriginBrowserMutation, authLimiter, checkBruteForce, async (req, res) => {
     try {
       const validatedData = registerUserSchema.parse(req.body);
       
@@ -1261,7 +1265,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/auth/login", authLimiter, checkBruteForce, async (req, res) => {
+  app.post("/api/auth/login", requireSameOriginBrowserMutation, authLimiter, checkBruteForce, async (req, res) => {
     try {
       const validatedData = loginUserSchema.parse(req.body);
       
@@ -1341,7 +1345,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/auth/logout", async (req, res) => {
+  app.post("/api/auth/logout", requireSameOriginBrowserMutation, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (authHeader?.startsWith("Bearer ")) {
@@ -1411,7 +1415,7 @@ export async function registerRoutes(
   });
 
   // Change password endpoint
-  app.post("/api/auth/change-password", authLimiter, async (req, res) => {
+  app.post("/api/auth/change-password", requireSameOriginBrowserMutation, authLimiter, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader?.startsWith("Bearer ")) {
@@ -1456,7 +1460,7 @@ export async function registerRoutes(
   });
 
   // Forgot password - send reset email
-  app.post("/api/auth/forgot-password", authLimiter, async (req, res) => {
+  app.post("/api/auth/forgot-password", requireSameOriginBrowserMutation, authLimiter, async (req, res) => {
     try {
       const { email, recaptchaToken } = req.body;
 
@@ -1560,7 +1564,7 @@ export async function registerRoutes(
   });
 
   // Reset password with token
-  app.post("/api/auth/reset-password", authLimiter, async (req, res) => {
+  app.post("/api/auth/reset-password", requireSameOriginBrowserMutation, authLimiter, async (req, res) => {
     try {
       const { token: rawToken, newPassword } = req.body;
 
@@ -3073,7 +3077,7 @@ export async function registerRoutes(
     res.json({ minimums });
   });
 
-  app.post("/api/credit/topups", paymentLimiter, async (req, res) => {
+  app.post("/api/credit/topups", requireSameOriginBrowserMutation, paymentLimiter, creditTopupLimiter, async (req, res) => {
     const auth = getRequestSession(req);
     if (!auth) return res.status(401).json({ error: "Not authenticated" });
     try {
@@ -3300,11 +3304,8 @@ export async function registerRoutes(
   });
 
   // Create payment
-  app.post("/api/payments/create", paymentLimiter, async (req, res) => {
+  app.post("/api/payments/create", requireSameOriginBrowserMutation, paymentLimiter, async (req, res) => {
     try {
-      if (!isSameOriginCheckoutRequest(req)) {
-        return res.status(403).json({ error: "Checkout requests must come from the storefront" });
-      }
       const request = z.object({
         currency: z.string().min(1).max(20),
         // Order IDs are generated by the checkout UI. Keep the accepted
@@ -3312,8 +3313,9 @@ export async function registerRoutes(
         // test/mass-order identifiers into payment and Telegram records.
         orderId: z.string().min(1).max(100).refine(value => {
           const productionId = /^ORDER-(?:\d{10,}-[a-z0-9]{5,}|[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
+          const nonProductionId = /^ORDER-[A-Za-z0-9_-]{8,}$/;
           const testId = /^checkout-test-order-[0-9a-f-]{20,}$/i;
-          return productionId.test(value) || (process.env.NODE_ENV !== "production" && testId.test(value));
+          return productionId.test(value) || (process.env.NODE_ENV !== "production" && (nonProductionId.test(value) || testId.test(value)));
         }, "Invalid order ID"),
         email: z.string().email().max(320),
         productId: z.string().optional(),

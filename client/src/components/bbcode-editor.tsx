@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { renderBBCode } from "@/lib/bbcode";
 import {
   Bold,
   Italic,
@@ -109,53 +110,6 @@ export function BBCodeEditor({
     onChange(newText);
   }, [value, onChange, selection]);
 
-  const renderPreview = useCallback((bbcode: string) => {
-    // Escape raw HTML so <script>/<img onerror=...> typed by the user are
-    // rendered as plain text instead of executing in the preview.
-    const escaped = bbcode
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-    let html = escaped
-      // Multiline alignment tags first (use [\s\S] for multiline matching)
-      .replace(/\[center\]([\s\S]*?)\[\/center\]/gi, '<div class="text-center">$1</div>')
-      .replace(/\[left\]([\s\S]*?)\[\/left\]/gi, '<div class="text-left">$1</div>')
-      .replace(/\[right\]([\s\S]*?)\[\/right\]/gi, '<div class="text-right">$1</div>')
-      // Text formatting
-      .replace(/\[b\]([\s\S]*?)\[\/b\]/gi, '<strong>$1</strong>')
-      .replace(/\[i\]([\s\S]*?)\[\/i\]/gi, '<em>$1</em>')
-      .replace(/\[u\]([\s\S]*?)\[\/u\]/gi, '<u>$1</u>')
-      .replace(/\[s\]([\s\S]*?)\[\/s\]/gi, '<s>$1</s>')
-      .replace(/\[quote\]([\s\S]*?)\[\/quote\]/gi, '<blockquote class="border-l-4 border-primary pl-4 italic opacity-80">$1</blockquote>')
-      .replace(/\[code\]([\s\S]*?)\[\/code\]/gi, '<code class="bg-muted px-1 py-0.5 rounded text-sm font-mono whitespace-pre-wrap">$1</code>')
-      // Links and images — block javascript:/data:/vbscript: pseudo URLs.
-      .replace(/\[url=(.*?)\]([\s\S]*?)\[\/url\]/gi, (_m, url, text) => {
-        const safe = /^\s*(javascript|data|vbscript):/i.test(url) ? '#' : url;
-        return `<a href="${safe}" target="_blank" rel="noopener noreferrer" class="text-primary underline">${text}</a>`;
-      })
-      .replace(/\[url\](.*?)\[\/url\]/gi, (_m, url) => {
-        const safe = /^\s*(javascript|data|vbscript):/i.test(url) ? '#' : url;
-        return `<a href="${safe}" target="_blank" rel="noopener noreferrer" class="text-primary underline">${safe}</a>`;
-      })
-      .replace(/\[img\](.*?)\[\/img\]/gi, (_m, url) => {
-        const safe = /^\s*(javascript|data|vbscript):/i.test(url) ? '#' : url;
-        return `<img src="${safe}" alt="" class="inline-block max-w-full h-auto max-h-[150px] object-contain rounded my-2" />`;
-      })
-      // Colors and sizes
-      .replace(/\[color=(.*?)\]([\s\S]*?)\[\/color\]/gi, '<span style="color:$1">$2</span>')
-      .replace(/\[size=(\d+)\]([\s\S]*?)\[\/size\]/gi, '<span style="font-size:$1px">$2</span>')
-      // Lists
-      .replace(/\[list\]([\s\S]*?)\[\/list\]/gi, (_, content) => {
-        const items = content.split(/\[\*\]/).filter((item: string) => item.trim()).map((item: string) => `<li>${item.trim()}</li>`).join('');
-        return `<ul class="list-disc pl-5 space-y-1">${items}</ul>`;
-      })
-      .replace(/\n/g, '<br />');
-
-    return html;
-  }, []);
-
   return (
     <div className={`border rounded-md bg-background ${className || ''}`}>
       <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -236,7 +190,7 @@ export function BBCodeEditor({
         <TabsContent value="preview" className="m-0">
           <div 
             className="min-h-[150px] max-h-[300px] overflow-y-auto p-4 bg-card/50 rounded-b-md thin-scrollbar"
-            dangerouslySetInnerHTML={{ __html: renderPreview(value) || '<span class="text-muted-foreground">Nothing to preview</span>' }}
+            dangerouslySetInnerHTML={{ __html: renderBBCode(value) || '<span class="text-muted-foreground">Nothing to preview</span>' }}
           />
         </TabsContent>
       </Tabs>

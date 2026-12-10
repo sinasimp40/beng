@@ -62,7 +62,7 @@ before(async () => {
     });
   }
   const registration = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl },
     body: JSON.stringify({ email: `checkout-${randomUUID()}@example.com`, password: randomUUID(), recaptchaToken: "" }),
   });
   assert.equal(registration.status, 201);
@@ -94,7 +94,7 @@ async function checkout(currency: string, price = 0.01, extra: Record<string, un
   const orderId = `checkout-test-order-${randomUUID()}`;
   fixtureOrderIds.push(orderId);
   const response = await fetch(`${baseUrl}/api/payments/create`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl },
     body: JSON.stringify({
       currency, orderId, email: "checkout-test@example.com",
       productId: fixtures.get(price), quantity: 1, amount: 999, ...extra,
@@ -152,7 +152,7 @@ describe("cent-priced product checkout", () => {
   it("keeps the $1 account top-up floor separate from cent-priced products", async () => {
     const response = await fetch(`${baseUrl}/api/credit/topups`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-Idempotency-Key": randomUUID() },
+      headers: { "Content-Type": "application/json", Origin: baseUrl, Authorization: `Bearer ${token}`, "X-Idempotency-Key": randomUUID() },
       body: JSON.stringify({ amountCents: 99, payCurrency: "usdtbsc" }),
     });
     assert.equal(response.status, 400);

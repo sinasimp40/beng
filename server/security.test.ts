@@ -19,7 +19,7 @@ const { getTableName } = await import("drizzle-orm");
 const { nowPaymentsService } = await import("./nowpayments");
 const { emailService } = await import("./email");
 const { hashPassword } = await import("./auth");
-const { authLimiter, paymentLimiter } = await import("./security");
+const { authLimiter, paymentLimiter, creditTopupLimiter } = await import("./security");
 const { sendOrderNotification } = await import("./services/telegramService");
 
 const people = new Map<string, User>();
@@ -42,6 +42,7 @@ async function request(path: string, options: { method?: string; token?: string;
   const response = await fetch(baseUrl + path, {
     method: options.method || "GET",
     headers: {
+      ...(baseUrl ? { Origin: baseUrl } : {}),
       ...options.headers,
       ...(options.token ? { Authorization: "Bearer " + options.token } : {}),
       ...(options.receipt ? { "X-Payment-Access-Token": options.receipt } : {}),
@@ -177,7 +178,7 @@ beforeEach(() => {
   for (const ws of sockets) ws.terminate(); sockets.clear();
   people.clear(); inventory.clear(); orderRows.clear(); itemRows.clear();
   gatewayCalls = 0; stockClaims = 0; statusOverride = {};
-  authLimiter.resetKey("127.0.0.1"); paymentLimiter.resetKey("127.0.0.1");
+  authLimiter.resetKey("127.0.0.1"); paymentLimiter.resetKey("127.0.0.1"); creditTopupLimiter.resetKey("user:customer");
   for (const [id, email, role] of [["customer", "customer@example.test", "user"], ["admin", "admin@example.test", "admin"], ["other", "other@example.test", "user"]]) {
     people.set(id, { id, email, role, password: passwordHash, banned: 0, creditBalanceCents: 0, ipAddress: null, country: null, lastSeenAt: null, createdAt: new Date().toISOString() });
   }
@@ -198,6 +199,41 @@ after(async () => {
 });
 
 describe("public inventory and admin authorization", () => {
+  it("rejects cross-origin login, top-up, and admin mutations in production", async () => {
+    const admin = await login("admin@example.test");
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalPublicOrigin = process.env.PUBLIC_APP_ORIGIN;
+    process.env.NODE_ENV = "production";
+    process.env.PUBLIC_APP_ORIGIN = baseUrl;
+    try {
+      const origin = { Origin: "https://attacker.invalid" };
+      assert.equal((await request("/api/auth/login", {
+        method: "POST", headers: origin,
+        body: { email: "admin@example.test", password },
+      })).response.status, 403);
+      assert.equal((await request("/api/credit/topups", {
+        method: "POST", headers: origin,
+        body: { amountCents: 500, payCurrency: "btc" },
+      })).response.status, 403);
+      assert.equal((await request("/api/products/parent", {
+        method: "PATCH", token: admin, headers: origin,
+        body: { stockList: "attacker-controlled" },
+      })).response.status, 403);
+      assert.notEqual(inventory.get("parent")!.stockList, "attacker-controlled");
+
+      const allowed = await request("/api/products/parent", {
+        method: "PATCH", token: admin, headers: { Origin: baseUrl },
+        body: { description: "Updated by the storefront admin" },
+      });
+      assert.equal(allowed.response.status, 200, JSON.stringify(allowed.body));
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+      if (originalPublicOrigin === undefined) delete process.env.PUBLIC_APP_ORIGIN;
+      else process.env.PUBLIC_APP_ORIGIN = originalPublicOrigin;
+    }
+  });
+
   it("keeps stock secrets private in lists, variants, individual responses, and public broadcasts", async () => {
     const list = await request("/api/products");
     assert.equal(list.response.status, 200); assert.equal(list.body.length, 1);

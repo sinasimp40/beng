@@ -7,11 +7,31 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function sanitizeUrl(url: string): string {
-  const trimmed = url.trim();
-  if (/^\s*javascript:/i.test(trimmed) || /^\s*data:/i.test(trimmed) || /^\s*vbscript:/i.test(trimmed)) {
-    return '#';
+function decodeUrlEntities(value: string): string {
+  let decoded = value;
+  for (let pass = 0; pass < 4; pass++) {
+    const next = decoded.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|amp|colon|tab|newline);?/gi, (entity, hex: string | undefined, decimal: string | undefined) => {
+      if (hex || decimal) {
+        const point = Number.parseInt(hex || decimal || "0", hex ? 16 : 10);
+        return point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
+      }
+      const named: Record<string, string> = { "&amp;": "&", "&amp": "&", "&colon;": ":", "&colon": ":", "&tab;": "\t", "&tab": "\t", "&newline;": "\n", "&newline": "\n" };
+      return named[entity.toLowerCase()] ?? entity;
+    });
+    if (next === decoded) break;
+    decoded = next;
   }
+  return decoded;
+}
+
+function sanitizeUrl(url: string, allowMailto = false): string {
+  const trimmed = url.trim();
+  // Browsers discard ASCII control/space characters while parsing schemes,
+  // and HTML entities are decoded in attributes. Normalize both before
+  // checking so obfuscated forms like `java&#x73;cript:` cannot slip through.
+  const normalized = decodeUrlEntities(trimmed).replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
+  const scheme = normalized.match(/^([a-z][a-z\d+.-]*):/)?.[1];
+  if (scheme && scheme !== "http" && scheme !== "https" && !(allowMailto && scheme === "mailto")) return "#";
   return trimmed;
 }
 
@@ -41,11 +61,11 @@ export function renderBBCode(bbcode: string): string {
     .replace(/\[quote\]([\s\S]*?)\[\/quote\]/gi, '<blockquote class="border-l-4 border-primary pl-4 italic opacity-80 my-2">$1</blockquote>')
     .replace(/\[code\]([\s\S]*?)\[\/code\]/gi, '<code class="bg-white/10 px-1.5 py-0.5 rounded text-sm font-mono whitespace-pre-wrap">$1</code>')
     .replace(/\[url=(.*?)\]([\s\S]*?)\[\/url\]/gi, (_m, url, text) => {
-      const safeUrl = escapeHtml(sanitizeUrl(url));
+      const safeUrl = escapeHtml(sanitizeUrl(url, true));
       return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="${linkClass}">${text} ${linkIcon}</a>`;
     })
     .replace(/\[url\](.*?)\[\/url\]/gi, (_m, url) => {
-      const safeUrl = escapeHtml(sanitizeUrl(url));
+      const safeUrl = escapeHtml(sanitizeUrl(url, true));
       return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="${linkClass}">${safeUrl} ${linkIcon}</a>`;
     })
     .replace(/\[img\](.*?)\[\/img\]/gi, (_m, url) => {

@@ -1,6 +1,6 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import hpp from "hpp";
 
 const loginAttempts = new Map<string, { count: number; lastAttempt: number; blockedUntil: number }>();
@@ -94,6 +94,20 @@ export const paymentLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
   max: 15,
   message: { error: "Too many payment requests. Please wait before trying again." },
+});
+
+// A single authenticated account can create credit top-ups from multiple IPs,
+// so cap by verified user identity where available and fall back to IP for
+// unauthenticated requests. The route still enforces authentication itself.
+export const creditTopupLimiter = rateLimit({
+  ...rateLimitOptions,
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req: Request) => {
+    const userId = (req as Request & { verifiedUser?: { id?: string } }).verifiedUser?.id;
+    return userId ? `user:${userId}` : `ip:${ipKeyGenerator(req.ip || "unknown")}`;
+  },
+  message: { error: "Too many top-up attempts. Please wait before trying again." },
 });
 
 function safeDecode(str: string): string {
