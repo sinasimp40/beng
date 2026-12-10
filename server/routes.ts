@@ -763,7 +763,9 @@ const orderGatewayStatusMap: Record<string, string> = {
   confirming: "confirming",
   confirmed: "confirming",
   sending: "confirming",
-  partially_paid: "pending",
+  // Keep this distinct from an unpaid/waiting order so customers and admins
+  // can see that NOWPayments received only part of the required amount.
+  partially_paid: "partially_paid",
   finished: "completed",
   failed: "failed",
   refunded: "refunded",
@@ -795,7 +797,7 @@ async function applyOrderGatewayStatus(order: Order, payment: { payment_status: 
 
   // Once fulfillment owns the order, delayed or out-of-order payment updates
   // must not overwrite a sending lease or strand already-claimed credentials.
-  if (!["creating", "pending", "confirming"].includes(order.status)) {
+  if (!["creating", "pending", "partially_paid", "confirming"].includes(order.status)) {
     return order;
   }
 
@@ -855,7 +857,7 @@ async function pollPendingOrders() {
     await processCreditTelegramNotifications();
 
     const pendingOrders = allOrders.filter(o => 
-      (o.status === 'pending' || o.status === 'confirming') && o.paymentId
+      (o.status === 'pending' || o.status === 'partially_paid' || o.status === 'confirming') && o.paymentId
     );
 
     for (const order of pendingOrders) {
@@ -2065,7 +2067,7 @@ export async function registerRoutes(
       } else {
         // Sync all pending orders
         const allOrders = await storage.getAllOrders();
-        const pendingOrders = allOrders.filter(o => o.status === 'pending' && o.paymentId);
+        const pendingOrders = allOrders.filter(o => (o.status === 'pending' || o.status === 'partially_paid' || o.status === 'confirming') && o.paymentId);
         
         const results: Array<{ orderId: string; previousStatus: string; newStatus: string; nowpaymentsStatus?: string; error?: string }> = [];
         

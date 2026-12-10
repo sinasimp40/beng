@@ -240,7 +240,7 @@ export class DatabaseStorage implements IStorage {
     const [order] = await db.update(orders).set(updates).where(and(
       eq(orders.orderId, orderId),
       ...(updates.status
-        ? [inArray(orders.status, ["creating", "pending", "confirming"])]
+        ? [inArray(orders.status, ["creating", "pending", "partially_paid", "confirming"])]
         : []),
     )).returning();
     return order || undefined;

@@ -10,6 +10,7 @@ export async function sendOrderNotification(
 ): Promise<{ success: boolean; message: string }> {
   try {
     const statusEmoji = order.status === 'completed' ? '✅' : 
+                        order.status === 'partially_paid' ? '⚠️' :
                         order.status === 'pending' ? '⏳' : 
                         order.status === 'confirming' ? '🔄' : 
                         order.status === 'failed' ? '❌' : 
@@ -23,7 +24,8 @@ export async function sendOrderNotification(
     message += `🛍️ Product: ${order.productName || 'N/A'}\n`;
     message += `📦 Quantity: ${order.quantity}\n`;
     message += `💰 Amount: $${order.totalAmount?.toFixed(2) || '0.00'}\n`;
-    message += `${statusEmoji} Status: ${order.status?.toUpperCase()}\n`;
+    const statusLabel = order.status === 'partially_paid' ? 'PARTIALLY PAID' : order.status?.toUpperCase();
+    message += `${statusEmoji} Status: ${statusLabel}\n`;
     
     if (order.email) {
       message += `📧 Email: ${order.email}\n`;

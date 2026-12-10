@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, CheckCircle2, Clock3, Copy, Loader2, ShieldCheck, WalletCards, XCircle } from "lucide-react";
+import { AlertCircle, ArrowDownLeft, CheckCircle2, Clock3, Copy, Loader2, ShieldCheck, WalletCards, XCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -124,7 +124,7 @@ export function CreditTopup() {
   };
   const reset = () => { idempotencyKeyRef.current = null; requestFingerprintRef.current = null; setTopup(null); };
   const copy = (value: string) => { navigator.clipboard.writeText(value); toast({ title: "Copied to clipboard" }); };
-  const label = status === "finished" || status === "completed" ? "Credit added" : status === "refunded" ? "Payment refunded" : status === "failed" ? "Payment failed" : status === "expired" ? "Payment expired" : status === "confirming" ? "Confirming payment" : "Waiting for payment";
+  const label = status === "finished" || status === "completed" ? "Credit added" : status === "refunded" ? "Payment refunded" : status === "failed" ? "Payment failed" : status === "expired" ? "Payment expired" : status === "partially_paid" ? "Partially paid" : status === "confirming" ? "Confirming payment" : "Waiting for payment";
 
   return <div className="grid gap-6 lg:grid-cols-[1.15fr_.85fr]">
     <Card className="border-primary/20 overflow-hidden">
@@ -165,6 +165,7 @@ export function CreditTopup() {
           <div className="flex items-center justify-between"><Badge variant="outline" className="gap-2"><Clock3 className="h-3.5 w-3.5" />{label}</Badge><Button variant="ghost" size="sm" onClick={reset} data-testid="button-new-credit-topup">New top-up</Button></div>
           {status === "finished" || status === "completed" ? <div className="rounded-lg border border-green-500/30 bg-green-500/10 p-4 flex gap-3"><CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" /><div><p className="font-medium">Your account credit is ready.</p><p className="text-sm text-muted-foreground">The balance will update automatically.</p></div></div> :
           status === "failed" || status === "expired" || status === "refunded" ? <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 flex gap-3"><XCircle className="h-5 w-5 text-destructive shrink-0" /><p className="text-sm">{status === "refunded" ? "The provider refunded this payment and the related account credit was reversed." : "No credit was added. Start a new top-up to try again."}</p></div> :
+          status === "partially_paid" ? <div className="rounded-lg border border-orange-500/30 bg-orange-500/10 p-4 flex gap-3"><AlertCircle className="h-5 w-5 text-orange-500 shrink-0" /><div><p className="font-medium">Payment partially received.</p><p className="text-sm text-muted-foreground">Send the remaining amount to the same address. Credit is added only after the full payment is confirmed.</p></div></div> :
           <div className="space-y-3"><div className="rounded-lg bg-muted/50 p-4"><p className="text-xs uppercase tracking-wider text-muted-foreground">Send exactly</p><div className="flex items-center justify-between gap-2 mt-1"><span className="font-mono font-semibold">{payment?.pay_amount} {payment?.pay_currency?.toUpperCase()}</span><Button size="icon" variant="ghost" onClick={() => payment?.pay_amount && copy(String(payment.pay_amount))} data-testid="button-copy-topup-amount"><Copy className="h-4 w-4" /></Button></div></div><div className="rounded-lg bg-muted/50 p-4"><p className="text-xs uppercase tracking-wider text-muted-foreground">Payment address</p><div className="flex items-center gap-2 mt-1"><code className="text-xs break-all flex-1">{payment?.pay_address || "Preparing address..."}</code><Button size="icon" variant="ghost" onClick={() => payment?.pay_address && copy(payment.pay_address)} data-testid="button-copy-topup-address"><Copy className="h-4 w-4" /></Button></div></div><p className="text-xs text-muted-foreground">Keep this window open or return later. We never show spendable credit until the network confirms your payment.</p></div>}
         </div>}
       </CardContent>

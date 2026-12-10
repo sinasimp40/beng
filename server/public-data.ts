@@ -35,7 +35,7 @@ export function toCustomerOrder(order: Order, items?: OrderItem[]) {
 // entire fulfilled order). These must never enter the payment status stream.
 export function toCustomerPaymentStatus(status: Record<string, unknown>) {
   const result: Record<string, string | number> = {};
-  for (const field of ["payment_id", "payment_status", "pay_address", "pay_amount", "pay_currency", "price_amount", "price_currency", "actually_paid", "order_id"]) {
+  for (const field of ["payment_id", "payment_status", "pay_address", "pay_amount", "pay_currency", "price_amount", "price_currency", "actually_paid", "outcome_amount", "outcome_currency", "order_id"]) {
     const value = status[field];
     if (typeof value === "string" || typeof value === "number") result[field] = value;
   }

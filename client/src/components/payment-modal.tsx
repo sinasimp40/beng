@@ -79,6 +79,8 @@ interface PaymentData {
   price_amount: number;
   price_currency: string;
   actually_paid?: number;
+  outcome_amount?: number;
+  outcome_currency?: string;
   order_id?: string;
 }
 
@@ -187,7 +189,7 @@ export function PaymentModal({
       const s = existingOrder.status;
       if (s === "finished" || s === "completed") {
         setStep("success");
-      } else if (s === "confirming" || s === "sending" || s === "confirmed") {
+      } else if (s === "confirming" || s === "sending" || s === "confirmed" || s === "partially_paid") {
         setStep("confirming");
         if (existingOrder.paymentId) {
           resumePaymentIdRef.current = existingOrder.paymentId;
@@ -322,6 +324,8 @@ export function PaymentModal({
       }
     } else if (paymentStatus === "confirming" || paymentStatus === "sending" || paymentStatus === "confirmed") {
       setStep("confirming");
+    } else if (paymentStatus === "partially_paid") {
+      setStep("awaiting_payment");
     } else if (paymentStatus === "failed") {
       setStep("error");
       setErrorMessage("Payment failed. Please try again.");
@@ -904,7 +908,15 @@ export function PaymentModal({
                   <div className="h-px bg-gradient-to-r from-gray-200 via-gray-300 to-gray-200 dark:from-gray-800 dark:via-gray-700 dark:to-gray-800" />
 
                   {/* Status */}
-                  {step === "confirming" ? (
+                  {paymentData.payment_status === "partially_paid" ? (
+                    <div className="rounded-lg border border-orange-500/30 bg-orange-500/10 p-3">
+                      <div className="flex items-center gap-2 text-orange-400">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        <span className="text-xs font-semibold">Partially paid</span>
+                      </div>
+                      <p className="mt-1 text-xs text-orange-200/80">Only part of the required amount was received. Send the remaining amount to this address; your order will continue automatically after full confirmation.</p>
+                    </div>
+                  ) : step === "confirming" ? (
                     <div className="flex items-center gap-2">
                       <div className="relative">
                         <div className="absolute inset-0 rounded-full bg-primary/30 animate-ping" />
