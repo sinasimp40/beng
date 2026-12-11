@@ -585,6 +585,13 @@ export async function importDatabase(
                 unitPrice: orderItemRow.unitPrice,
                 fulfillmentStatus: orderItemRow.fulfillmentStatus || 'pending',
                 fulfilledStock: orderItemRow.fulfilledStock || null,
+                providerPackageCode: orderItemRow.providerPackageCode || null,
+                providerExternalOrderId: orderItemRow.providerExternalOrderId || null,
+                providerOrderNo: orderItemRow.providerOrderNo || null,
+                providerApiKey: orderItemRow.providerApiKey || null,
+                providerApiKeyHash: orderItemRow.providerApiKeyHash || null,
+                providerModels: orderItemRow.providerModels || null,
+                providerIdempotencyKey: orderItemRow.providerIdempotencyKey || null,
               }).where(eq(orderItems.id, orderItemRow.id));
             } else {
               await db.insert(orderItems).values({

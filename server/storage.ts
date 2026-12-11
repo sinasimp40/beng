@@ -307,7 +307,7 @@ export class DatabaseStorage implements IStorage {
         .for("update");
       const productsById = new Map(lockedProducts.map(product => [product.id, product]));
       const deliveryByProduct = new Map<string, string[]>();
-      const localLines = lines.filter(line => productsById.get(line.productId)?.fulfillmentProvider !== "mirai");
+      const localLines = lines.filter(line => !["mirai", "vietcod"].includes(String(productsById.get(line.productId)?.fulfillmentProvider)));
 
       for (const line of localLines) {
         const product = productsById.get(line.productId);
@@ -324,7 +324,7 @@ export class DatabaseStorage implements IStorage {
 
       for (const productId of productIds) {
         const product = productsById.get(productId)!;
-        if (product.fulfillmentProvider === "mirai") continue;
+        if (["mirai", "vietcod"].includes(String(product.fulfillmentProvider))) continue;
         const available = product.stockList?.split("\n").filter(item => item.trim() !== "") || [];
         const claimed = deliveryByProduct.get(productId) || [];
         const remaining = available.slice(claimed.length);

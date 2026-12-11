@@ -356,6 +356,13 @@ export const orderItems = pgTable("order_items", {
   fulfilledStock: text("fulfilled_stock"),
   providerPackageCode: text("provider_package_code"),
   providerExternalOrderId: text("provider_external_order_id"),
+  // Provider-issued order/key metadata is kept separately from the customer
+  // delivery text so usage checks can resolve a key to its store order
+  // without scraping or trusting an arbitrary upstream URL.
+  providerOrderNo: text("provider_order_no"),
+  providerApiKey: text("provider_api_key"),
+  providerApiKeyHash: text("provider_api_key_hash"),
+  providerModels: text("provider_models"),
   providerIdempotencyKey: text("provider_idempotency_key"),
 });
 

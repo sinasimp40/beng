@@ -30,6 +30,7 @@ import { ThemeSettings } from "@/components/admin/theme-settings";
 import { ReviewsSettings } from "@/components/admin/reviews-settings";
 import { UpdateSettings } from "@/components/admin/update-settings";
 import { MiraiSettings } from "@/components/admin/mirai-settings";
+import { VietcodSettings } from "@/components/admin/vietcod-settings";
 import { ImageLibrary } from "@/components/admin/image-library";
 import { ReferralLinks } from "@/components/admin/referral-links";
 import { MailMarketing } from "@/components/admin/mail-marketing";
@@ -50,6 +51,7 @@ const adminTabs = [
   { value: "marketing", label: "Mail marketing", icon: Megaphone },
   { value: "settings", label: "Settings", icon: Settings },
   { value: "mirai", label: "Mirai", icon: Bot },
+  { value: "vietcod", label: "Additional API", icon: Bot },
   { value: "theme", label: "Theme", icon: Palette },
   { value: "social", label: "Social", icon: MessageCircle },
   { value: "database", label: "Database", icon: Database },
@@ -738,6 +740,10 @@ export default function Admin() {
 
             <TabsContent value="mirai">
               <MiraiSettings />
+            </TabsContent>
+
+            <TabsContent value="vietcod">
+              <VietcodSettings />
             </TabsContent>
 
             <TabsContent value="email">

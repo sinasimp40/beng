@@ -1,7 +1,7 @@
 import type { Order, OrderItem, Product, ProductWithVariants } from "@shared/schema";
 
 export function isStorefrontProduct(product: Product): boolean {
-  return product.enabled === 1 && !(product.fulfillmentProvider === "mirai" && product.providerAvailable === 0);
+  return product.enabled === 1 && !(["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0);
 }
 
 // Enumerate public fields so new inventory/provider columns stay private by default.

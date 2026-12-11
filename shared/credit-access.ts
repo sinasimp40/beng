@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { buildClaudeDesktopConfig } from "./claude-desktop";
 
-export type AccessProvider = "primary" | "sub";
+export type AccessProvider = "primary" | "sub" | "vietcod";
 export type CreditFamily = "claude" | "gpt";
 export const creditFamilySchema = z.enum(["claude", "gpt"]);
 export const creditModelSchema = z.object({

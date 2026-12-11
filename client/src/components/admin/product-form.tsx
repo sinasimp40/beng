@@ -72,7 +72,7 @@ export function ProductForm({
   const [imageUploadError, setImageUploadError] = useState("");
   const imageInputRef = useRef<HTMLInputElement>(null);
   const isCustomCategory = product?.category && !CATEGORIES.includes(product.category as any);
-  const isMiraiManagedProduct = product?.fulfillmentProvider === "mirai" && Boolean(product.providerPackageCode);
+  const isManagedProviderProduct = Boolean(product?.providerPackageCode) && ["mirai", "vietcod"].includes(String(product?.fulfillmentProvider));
   const hasVariants = Boolean(product?.variants?.length);
   
   const form = useForm<ProductFormData>({
@@ -134,8 +134,8 @@ export function ProductForm({
       price: data.price,
       category: finalCategory,
       imageUrl: data.imageUrl || null,
-      stockList: isMiraiManagedProduct ? (product?.stockList ?? null) : (normalizedStockList || null),
-      stock: isMiraiManagedProduct ? (product?.stock ?? 0) : uniqueLines.length,
+      stockList: isManagedProviderProduct ? (product?.stockList ?? null) : (normalizedStockList || null),
+      stock: isManagedProviderProduct ? (product?.stock ?? 0) : uniqueLines.length,
       countries: data.countries || [],
       enabled: data.enabled ? 1 : 0,
       isHot: data.isHot ? 1 : 0,
@@ -251,9 +251,9 @@ export function ProductForm({
               )}
             />
 
-            {isMiraiManagedProduct ? (
+            {isManagedProviderProduct ? (
               <div className="rounded-md border border-primary/20 bg-primary/5 p-4 text-sm text-muted-foreground">
-                Mirai product stock is managed automatically from the provider catalog and reseller balance. You do not need to enter stock items here.
+                Provider product stock is managed automatically from the provider catalog and reseller balance. You do not need to enter stock items here.
               </div>
             ) : (
               <FormField
@@ -305,16 +305,16 @@ export function ProductForm({
               />
 
               <FormItem>
-                <FormLabel>{isMiraiManagedProduct ? "Mirai stock (automatic)" : "Stock (auto-calculated)"}</FormLabel>
+                <FormLabel>{isManagedProviderProduct ? "Provider stock (automatic)" : "Stock (auto-calculated)"}</FormLabel>
                 <Input
                   type="number"
-                  value={isMiraiManagedProduct ? product?.stock ?? 0 : calculatedStock}
+                  value={isManagedProviderProduct ? product?.stock ?? 0 : calculatedStock}
                   disabled
                   className="bg-muted cursor-not-allowed"
                   data-testid="input-product-stock"
                 />
                 <p className="text-xs text-muted-foreground">
-                  {isMiraiManagedProduct ? "Synced from Mirai; edits to other product details will not reset it." : "Calculated from stock list lines"}
+                  {isManagedProviderProduct ? "Synced from the provider; edits to other product details will not reset it." : "Calculated from stock list lines"}
                 </p>
               </FormItem>
             </div>

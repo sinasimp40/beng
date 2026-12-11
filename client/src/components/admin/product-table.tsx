@@ -362,6 +362,11 @@ export function ProductTable({
                             {product.providerAvailable === 0 ? "Mirai unavailable" : "Mirai"}
                           </Badge>
                         )}
+                        {product.fulfillmentProvider === "vietcod" && (
+                          <Badge variant="outline" className={product.providerAvailable === 0 ? "text-amber-500 border-amber-500/30 text-[10px]" : "text-emerald-500 border-emerald-500/30 text-[10px]"}>
+                            {product.providerAvailable === 0 ? "Additional API unavailable" : "Additional API"}
+                          </Badge>
+                        )}
                       </div>
                       {product.parentId && (
                         <div className="flex items-center gap-1 text-[10px] text-muted-foreground">

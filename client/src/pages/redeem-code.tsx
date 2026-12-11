@@ -18,7 +18,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ModelProviderMark, SetupAppArtwork } from "@/components/provider-artwork";
 import { Bot, BrainCircuit, CheckCircle2, ChevronLeft, ChevronRight, Clock3, Code2, Copy, Download, KeyRound, Loader2, RefreshCw, Rocket, ShieldCheck, Sparkles, History, PackageCheck } from "lucide-react";
 
-type AccessProvider = "primary" | "sub";
+type AccessProvider = "primary" | "sub" | "vietcod";
 type Preview = { status?: string; package_name?: string; quota_tokens?: number; duration_seconds?: number; expires_at?: string | number; family?: string; usd?: number; days?: number; provider?: AccessProvider };
 type ApiKey = { api_key?: string; key?: string; quota_tokens?: number; expires_at?: string | number; quota_before?: number; quota_after?: number; provider?: AccessProvider; [key: string]: unknown };
 type Catalog = { code: string; group?: string; name: string; quotaTokens?: number; durationSeconds?: number; models: string[]; priceUsd?: number; available: boolean; custom_quantity?: boolean; min_quantity?: number; max_quantity?: number; preset_quantities?: number[]; daily_limit?: number; sold_today?: number; remaining_today?: number; unlimited?: boolean; [key: string]: unknown };
@@ -128,14 +128,25 @@ export default function RedeemCodePage() {
   const { data: subCatalog, isLoading: subCatalogLoading, isError: subCatalogError } = useQuery<CreditCatalog>({ queryKey: ["/api/access/sub/catalog"], retry: 1, refetchInterval: 30_000, refetchOnWindowFocus: true });
   const primaryModels = useMemo(() => [...new Set([...catalog.flatMap(item => item.models), ...(modelCatalog?.models || []).map(item => item.id)])], [catalog, modelCatalog]);
   const subModels = useMemo(() => Object.values(subCatalog?.models || {}).flat().map(model => model.id), [subCatalog]);
-  const allModels = primaryModels;
+  const providerModels = usage?.provider === "vietcod" && Array.isArray(usage.models)
+    ? (usage.models as unknown[]).filter((model): model is string => typeof model === "string")
+    : [];
+  const allModels = providerModels.length ? providerModels : primaryModels;
   const usedModels = useMemo(() => [...new Set(history.map(item => item.model).filter((model): model is string => Boolean(model)))], [history]);
   const activeLane = useMemo(() => usage?.provider === "sub" ? String(usage.family || "").toUpperCase() : (() => { const lanes = new Set(usedModels.map(lane)); if (lanes.has("TAU")) return "TAU"; if (lanes.has("GPT") && lanes.has("Claude")) return "FULL"; if (lanes.has("GPT")) return "GPT"; if (lanes.has("Claude")) return "Claude"; return ""; })(), [usedModels, usage]);
-  const eligibleModels = useMemo(() => usage?.provider === "sub" ? (subCatalog?.models[usage.family === "claude" ? "claude" : "gpt"] || []).map(model => model.id) : activeLane === "FULL" ? primaryModels.filter(model => lane(model) !== "TAU") : activeLane ? primaryModels.filter(model => lane(model).toUpperCase() === activeLane.toUpperCase() || (activeLane === "GPT" && model === "swe-2")) : primaryModels, [usage, subCatalog, activeLane, primaryModels]);
+  const eligibleModels = useMemo(() => usage?.provider === "sub"
+    ? (subCatalog?.models[usage.family === "claude" ? "claude" : "gpt"] || []).map(model => model.id)
+    : usage?.provider === "vietcod" && providerModels.length ? providerModels
+    : activeLane === "FULL" ? primaryModels.filter(model => lane(model) !== "TAU")
+    : activeLane ? primaryModels.filter(model => lane(model).toUpperCase() === activeLane.toUpperCase() || (activeLane === "GPT" && model === "swe-2")) : primaryModels, [usage, subCatalog, activeLane, primaryModels, providerModels]);
   const filteredHistory = useMemo(() => history.filter(item => (historyFilter === "all" || (historyFilter === "error") === (item.status === "error")) && (!modelFilter || item.model === modelFilter)), [history, historyFilter, modelFilter]);
   const historyPages = Math.max(1, Math.ceil(filteredHistory.length / historyPageSize));
   const visibleHistory = useMemo(() => filteredHistory.slice((Math.min(historyPage, historyPages) - 1) * historyPageSize, Math.min(historyPage, historyPages) * historyPageSize), [filteredHistory, historyPage, historyPages]);
-  const setupMeta = SETUP_APPS[setupApp as SetupApp];
+  const setupMetaBase = SETUP_APPS[setupApp as SetupApp];
+  const isVietcod = setupProvider === "vietcod";
+  // Store-issued VietCod keys must never invoke an upstream installer. They
+  // use the BuyBit gateway configuration generated below.
+  const setupMeta = isVietcod ? { ...setupMetaBase, installer: false } : setupMetaBase;
   const claudeImport = setupApp === "claude-code" || setupApp === "claude-desktop";
   const setupConfigNote = claudeImport ? `Download this JSON and use Import configuration under Configure Third-Party Inference in Claude Desktop. Test the connection and apply changes. Model discovery is enabled.${setupApp === "claude-code" ? " The CLI installer above writes the separate Claude Code settings and model mappings automatically." : ""}`
     : setupApp === "codex" || setupApp === "codex-app" ? "Codex uses TOML, not JSON. Save this as ~/.codex/config.toml or use the generated installer; do not use a JSON import dialog."
@@ -161,17 +172,25 @@ const setupConfig = useMemo(() => {
     const installerName = setupApp === "codex-app" ? "codex" : setupApp;
     const installBase = `${publicOrigin}/api/access/install/${installerName}`;
     const vietBase = `${publicOrigin}/api/access/install/vietcode`;
-    const commands = setupApp === "vietcode"
+    const commands = isVietcod
+      ? { powershell: "Use the generated BuyBit configuration below; no upstream installer is required.", cmd: "Use the generated BuyBit configuration below; no upstream installer is required.", bash: "Use the generated BuyBit configuration below; no upstream installer is required." }
+      : setupApp === "vietcode"
       ? { powershell: `$s=Join-Path $env:TEMP ([IO.Path]::GetRandomFileName()+".ps1"); try { curl.exe -fsSL "${vietBase}?shell=powershell&key=${encodeURIComponent(apiKey)}&catalog=all" -o $s; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s; $env:Path="$env:LOCALAPPDATA\\VietCode\\bin;$env:Path" } finally { Remove-Item $s -Force -ErrorAction SilentlyContinue }`, cmd: `curl.exe -fsSL "${vietBase}?shell=cmd&key=${encodeURIComponent(apiKey)}&catalog=all" -o "%TEMP%\\buybit-vietcode.cmd" && call "%TEMP%\\buybit-vietcode.cmd" && set "PATH=%LOCALAPPDATA%\\VietCode\\bin;%PATH%"`, bash: `(umask 077; s=$(mktemp) || exit; trap 'rm -f "$s"' EXIT; curl -fsSL "${vietBase}?shell=bash&key=${encodeURIComponent(apiKey)}&catalog=all" -o "$s" && VIETAPI_SETUP_KEY='${apiKey}' bash "$s")` }
       : { powershell: `$s=Join-Path $env:TEMP "buybit-setup.ps1"; curl.exe -fsSL "${installBase}?shell=powershell&${params.toString()}" -o $s; powershell -ExecutionPolicy Bypass -File $s; Remove-Item $s -Force`, cmd: `curl.exe -fsSL "${installBase}?shell=cmd&${params.toString()}" -o "%TEMP%\\buybit-setup.bat" && call "%TEMP%\\buybit-setup.bat" && del "%TEMP%\\buybit-setup.bat"`, bash: `curl -fsSL "${installBase}?shell=bash&${params.toString()}" | bash` };
-    const config = setupApp === "claude-code" || setupApp === "claude-desktop" ? buildClaudeDesktopConfig(anthropicBaseUrl, apiKey)
+    const config = isVietcod
+      ? setupApp === "claude-code" || setupApp === "claude-desktop"
+        ? buildClaudeDesktopConfig(anthropicBaseUrl, apiKey)
+        : setupApp === "codex" || setupApp === "codex-app"
+          ? `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "buybit"\n\n[model_providers.buybit]\nname = "BuyBit API"\nbase_url = "${openAiBaseUrl}"\nwire_api = "responses"\nexperimental_bearer_token = "${apiKey}"\n\n# Available models: ${allModels.join(", ")}`
+          : `API Provider: BuyBit OpenAI Compatible\nBase URL: ${openAiBaseUrl}\nAPI Key: ${apiKey}\nModel ID: ${model}\n\nAvailable models:\n${allModels.join("\n")}`
+      : setupApp === "claude-code" || setupApp === "claude-desktop" ? buildClaudeDesktopConfig(anthropicBaseUrl, apiKey)
       : setupApp === "codex" || setupApp === "codex-app" ? `# ~/.codex/config.toml\nmodel = "${medium}"\nmodel_provider = "buybit"\nmodel_catalog_json = "~/.codex/models.json"\n\n[model_providers.buybit]\nname = "BuyBit API"\nbase_url = "${openAiBaseUrl}"\nwire_api = "responses"\nexperimental_bearer_token = "${apiKey}"\n\n[features]\napps = false\n\n# Models: ${[small, medium, large].join(", ")}`
       : setupApp === "opencode" ? JSON.stringify({ $schema: "https://opencode.ai/config.json", provider: { buybit: { npm: "@ai-sdk/openai-compatible", name: "BuyBit API", options: { baseURL: openAiBaseUrl, apiKey }, models: { [model]: { name: model } } } }, model: `buybit/${model}` }, null, 2)
       : setupApp === "openclaw" ? JSON.stringify({ models: { providers: { buybit: { baseUrl: openAiBaseUrl, apiKey, api: "openai-completions", models: [small, medium, large].map(id => ({ id, name: id, api: "openai-completions", contextWindow: 200000, maxTokens: 16384 })) } } }, agents: { defaults: { model: { primary: `buybit/${medium}` } } } }, null, 2)
       : setupApp === "hermes" ? `# ~/.hermes/config.yaml\nmodel:\n  provider: custom\n  base_url: ${openAiBaseUrl}\n  model: ${model}\n\n# ~/.hermes/.env\nOPENAI_API_KEY=${apiKey}`
       : `API Provider: OpenAI Compatible\nBase URL: ${openAiBaseUrl}\nAPI Key:  ${apiKey}\nModel ID: ${model}`;
     return { commands, config };
-  }, [setupApp, setupKey, setupModel, setupSmall, setupMedium, setupLarge, setupOpus, setupSonnet, setupHaiku, setupTelegramToken, setupTelegramUser, setupMeta, model, small, medium, large, opus, sonnet, haiku, publicOrigin, openAiBaseUrl, anthropicBaseUrl]);
+  }, [setupApp, setupKey, setupModel, setupSmall, setupMedium, setupLarge, setupOpus, setupSonnet, setupHaiku, setupTelegramToken, setupTelegramUser, setupMeta, setupProvider, isVietcod, model, small, medium, large, opus, sonnet, haiku, allModels, publicOrigin, openAiBaseUrl, anthropicBaseUrl]);
   const call = async <T,>(url: string, body: unknown = {}) => { const response = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || "Request failed"); return data as T; };
   const loadHistory = async (apiKey = checkedApiKey, provider: AccessProvider = checkedProvider) => { if (!apiKey && provider === "sub") { setHistory([]); return; } const items: HistoryItem[] = []; let page = 1; let totalPages = 1; do { const data = await call<HistoryResponse>("/api/access/history", { apiKey, provider, page, pageSize: 50 }); items.push(...(data.items || [])); totalPages = Math.max(1, Number(data.total_pages || 1)); page += 1; } while (page <= totalPages && page <= 40); setHistory(items); };
   const previewMutation = useMutation({ mutationFn: () => call<Preview>("/api/access/preview", { code }), onSuccess: data => { setPreview(data); setResult(null); setResultAction(null); setExistingKey(""); setRedeemMode("create"); setSetupContext({ provider: data.provider || "primary", family: data.family, key: "" }); setSetupKey(""); }, onError: (e: Error) => { setPreview(null); setResult(null); setResultAction(null); setSetupContext(null); toast({ title: "Code unavailable", description: e.message, variant: "destructive" }); } });

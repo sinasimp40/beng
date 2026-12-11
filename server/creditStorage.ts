@@ -612,8 +612,8 @@ export class CreditStorage {
         if (!product || product.enabled !== 1) {
           throw new CreditOperationError("A selected product is no longer available", 409);
         }
-        const isMirai = product.fulfillmentProvider === "mirai" && Boolean(product.providerPackageCode);
-        if (!isMirai) {
+        const isManagedProvider = ["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && Boolean(product.providerPackageCode);
+        if (!isManagedProvider) {
           const available = splitStock(product.stockList);
           if (available.length < quantity) {
             throw new InsufficientStockError(product.name, available.length, quantity);
@@ -647,7 +647,7 @@ export class CreditStorage {
       });
       const providerFor = (productId: string) => {
         const product = byId.get(productId)!;
-        return product.fulfillmentProvider === "mirai" && product.providerPackageCode ? product.providerPackageCode : null;
+        return ["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerPackageCode ? product.providerPackageCode : null;
       };
       const [order] = await tx.insert(orders).values({
         orderId: params.orderId,

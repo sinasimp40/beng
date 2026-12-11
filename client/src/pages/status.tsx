@@ -36,6 +36,7 @@ const SERVICE_CONFIG: Record<string, { label: string; icon: typeof Server; descr
   payment: { label: "Payment Gateway", icon: CreditCard, description: "Cryptocurrency payment processing service" },
   tokenApi: { label: "Token API", icon: KeyRound, description: "Token-based AI access API availability" },
   creditApi: { label: "Credits API", icon: WalletCards, description: "Credit-based AI access API availability" },
+  additionalApi: { label: "Additional API Gateway", icon: Activity, description: "Additional AI access gateway availability" },
   database: { label: "Database", icon: Database, description: "PostgreSQL database for data storage" },
   email: { label: "Email Service", icon: Mail, description: "SMTP email delivery service" },
   websocket: { label: "Live Updates", icon: Wifi, description: "Real-time WebSocket connections" },
@@ -176,7 +177,12 @@ export default function StatusPage() {
     };
   }, [connect]);
 
-  const statusData = liveStatus || initialStatus;
+  // REST and WebSocket responses can arrive out of order. Render the newest
+  // timestamp so a delayed socket packet cannot roll the page back to stale
+  // service states.
+  const statusData = [liveStatus, initialStatus]
+    .filter((item): item is StatusData => Boolean(item))
+    .reduce<StatusData | null>((latest, item) => !latest || item.timestamp >= latest.timestamp ? item : latest, null);
 
   return (
     <div className="min-h-screen bg-background text-foreground">

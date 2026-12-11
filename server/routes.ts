@@ -4,7 +4,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createHash, randomBytes } from "node:crypto";
 import { InsufficientStockError, storage } from "./storage";
 import { db } from "./db";
-import { insertProductSchema, insertOrderSchema, insertEmailTemplateSchema, registerUserSchema, loginUserSchema, changePasswordSchema, adminUpdateUserSchema, type SafeUser, type BackupProgress, databaseBackupSettingsSchema, type CreditTransaction, referralLinks, referralVisits, marketingCampaigns, marketingRecipients, marketingUnsubscribes, products, orders, users } from "@shared/schema";
+import { insertProductSchema, insertOrderSchema, insertEmailTemplateSchema, registerUserSchema, loginUserSchema, changePasswordSchema, adminUpdateUserSchema, type SafeUser, type BackupProgress, databaseBackupSettingsSchema, type CreditTransaction, referralLinks, referralVisits, marketingCampaigns, marketingRecipients, marketingUnsubscribes, products, orders, orderItems, users } from "@shared/schema";
 import { z } from "zod";
 import { and, asc, desc, eq, sql, inArray } from "drizzle-orm";
 import { nowPaymentsService } from "./nowpayments";
@@ -17,6 +17,7 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, getMiraiPackagesForAccessCatalog, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct, publicMiraiPackageMetadata } from "./mirai";
+import { checkVietcodKey, clearVietcodApiKey, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, getVietcodOrder, isManagedProviderProduct, isVietcodProduct, newVietcodIdempotencyKey, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName } from "./vietcod";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
@@ -134,6 +135,9 @@ async function getSystemStatusSnapshot() {
   ]);
   statuses.tokenApi = tokenApi;
   statuses.creditApi = creditApi;
+  // This is intentionally presented as a generic additional gateway on the
+  // public status page; the upstream reseller name is an internal detail.
+  statuses.additionalApi = await getVietcodGatewayStatus();
 
   try {
     if (nowPaymentsService.isConfigured()) {
@@ -234,6 +238,28 @@ function rewriteInstaller(text: string, origin: string): string {
     .replaceAll("https://api.miraiapi.com/api/mirai/install", `${origin}/api/access/install`)
     .replaceAll("https://api.miraiapi.com/v1", `${origin}/v1`)
     .replaceAll("https://api.miraiapi.com", origin);
+}
+
+function buybitGatewayOrigin(): string {
+  const configured = process.env.PUBLIC_APP_ORIGIN?.trim();
+  return configured && /^https?:\/\/[^\s/?#]+$/i.test(configured)
+    ? configured.replace(/\/+$/, "")
+    : "https://buybit.cloud";
+}
+
+function formatVietcodDelivery(credentials: { apiKey: string; models: string[]; expiresAt?: string | number }): string {
+  const modelLines = credentials.models.length ? credentials.models.join(", ") : "Provider-defined models";
+  const origin = buybitGatewayOrigin();
+  return [
+    "API ACCESS CREDENTIALS",
+    "━━━━━━━━━━━━━━━━━━━━━",
+    `API key: ${credentials.apiKey}`,
+    `Base URL: ${origin}/v1`,
+    `Models: ${modelLines}`,
+    credentials.expiresAt ? `Expires: ${credentials.expiresAt}` : "",
+    "",
+    "Use this key with the BuyBit API gateway. Keep it private and configure your preferred app from the Developer Access page.",
+  ].filter(Boolean).join("\n");
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -662,56 +688,77 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
     const providerItems = orderItems.filter(item => item.providerPackageCode);
     if (providerItems.length > 0) {
       if (providerItems.length !== orderItems.length) {
-        throw new Error("Mixed Mirai and local products cannot be fulfilled in one order");
+        throw new Error("Managed-provider and local products cannot be fulfilled in one order");
       }
-      const codes: string[] = [];
+      const resolvedKinds = new Set<string>();
+      for (const item of providerItems) {
+        const product = await storage.getProduct(item.productId);
+        resolvedKinds.add(String(product?.fulfillmentProvider || "unknown"));
+      }
+      if (resolvedKinds.size > 1) throw new Error("Products from different access providers must be purchased separately");
+      const deliveries: string[] = [];
+      let touchedMirai = false;
+      let touchedVietcod = false;
       try {
        for (const item of providerItems) {
         if (item.fulfilledStock) {
-          codes.push(...item.fulfilledStock.split("\n").filter(Boolean));
+          deliveries.push(item.fulfilledStock);
           continue;
         }
         const product = await storage.getProduct(item.productId);
-        if (!product?.providerPackageCode) throw new Error(`Mirai package is missing for ${item.productName}`);
+        if (!product?.providerPackageCode) throw new Error(`Provider package is missing for ${item.productName}`);
         const externalOrderId = item.providerExternalOrderId || `${order.orderId}-${item.id}`;
-        const idempotencyKey = item.providerIdempotencyKey || newProviderIdempotencyKey();
+        const idempotencyKey = item.providerIdempotencyKey || (product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey() : newProviderIdempotencyKey());
         if (!item.providerExternalOrderId || !item.providerIdempotencyKey) {
           await storage.updateOrderItem(item.id, { providerExternalOrderId: externalOrderId, providerIdempotencyKey: idempotencyKey });
         }
-        const result = await purchaseMiraiPackage({
-          externalOrderId,
-          idempotencyKey,
-          packageCode: product.providerPackageCode,
-          quantity: item.quantity,
-        });
-        if (result.status !== "fulfilled") throw new Error("Mirai order was not fulfilled");
-        const itemCodes = miraiCodes(result);
-        if (itemCodes.length !== item.quantity) throw new Error("Mirai returned an unexpected number of redeem codes");
-        await storage.updateOrderItem(item.id, {
-          fulfilledStock: itemCodes.join("\n"),
-          fulfillmentStatus: "claimed",
-        });
-        codes.push(...itemCodes);
+        if (product.fulfillmentProvider === "vietcod") {
+          touchedVietcod = true;
+           if (item.quantity !== 1) throw new Error("Additional API packages can only be fulfilled one key at a time");
+          const result = await purchaseVietcodPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
+           if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
+          if (!["completed", "fulfilled", "success"].includes(result.status.toLowerCase())) throw new Error("Provider order was not fulfilled");
+          if (!result.credentials?.apiKey) throw new Error("Provider returned no API key");
+          const delivery = formatVietcodDelivery({ apiKey: result.credentials.apiKey, models: result.credentials.models, expiresAt: result.expiresAt });
+          await storage.updateOrderItem(item.id, {
+            fulfilledStock: delivery,
+            fulfillmentStatus: "claimed",
+            providerOrderNo: result.orderNo || null,
+            providerApiKey: encryptToken(result.credentials.apiKey),
+            providerApiKeyHash: vietcodKeyHash(result.credentials.apiKey),
+            providerModels: JSON.stringify(result.credentials.models),
+          });
+          deliveries.push(delivery);
+        } else {
+          touchedMirai = true;
+          const result = await purchaseMiraiPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
+          if (result.status !== "fulfilled") throw new Error("Mirai order was not fulfilled");
+          const itemCodes = miraiCodes(result);
+          if (itemCodes.length !== item.quantity) throw new Error("Mirai returned an unexpected number of redeem codes");
+          await storage.updateOrderItem(item.id, { fulfilledStock: itemCodes.join("\n"), fulfillmentStatus: "claimed" });
+          deliveries.push(...itemCodes);
+        }
        }
-       try { await syncMiraiProducts(); } catch (refreshError) { console.error("Mirai balance refresh failed:", refreshError); }
+       if (touchedMirai) try { await syncMiraiProducts(); } catch (refreshError) { console.error("Mirai balance refresh failed:", refreshError); }
+       if (touchedVietcod) try { await syncVietcodProducts(); } catch (refreshError) { console.error("Additional catalog refresh failed:", refreshError); }
       } catch (error: any) {
         const previousStatus = order.status;
         const failed = await storage.updateOrder(order.id, {
           status: "fulfillment_failed",
-          deliveryLastError: String(error?.message || "Mirai fulfillment failed").slice(0, 1000),
+          deliveryLastError: String(error?.message || "Provider fulfillment failed").slice(0, 1000),
         });
         if (failed) {
           broadcastOrderUpdate("order_updated", failed);
           // Alert once per transition instead of on every poll retry.
           if (failed.status !== previousStatus) notifyTelegramOrder(failed, true);
         }
-        console.error(`Mirai fulfillment paused for ${orderId}:`, error?.message || error);
+        console.error(`Provider fulfillment paused for ${orderId}:`, error?.message || error);
         return failed || order;
       }
       if (!order.sentStock) {
         order = await storage.updateOrderByOrderId(orderId, {
           status: "fulfilling",
-          sentStock: codes.join("\n"),
+          sentStock: deliveries.join("\n\n"),
           deliveryStatus: "pending",
           deliveryAttempts: 0,
         }) || order;
@@ -849,6 +896,7 @@ async function applyOrderGatewayStatus(order: Order, payment: { payment_status: 
 // Background polling interval for pending orders (auto-update from NOWPayments)
 let orderPollingInterval: NodeJS.Timeout | null = null;
 let miraiSyncInterval: NodeJS.Timeout | null = null;
+let vietcodSyncInterval: NodeJS.Timeout | null = null;
 let marketingCampaignInterval: NodeJS.Timeout | null = null;
 
 async function pollPendingOrders() {
@@ -922,7 +970,7 @@ async function getMiraiUsdRate() {
 async function syncMiraiProducts() {
   const [packages, balance, vndPerUsd] = await Promise.all([getMiraiPackages(), getMiraiBalance(), getMiraiUsdRate()]);
   const existing = await storage.getAllProducts();
-  const existingByCode = new Map(existing.filter(product => product.providerPackageCode).map(product => [product.providerPackageCode!, product]));
+  const existingByCode = new Map(existing.filter(product => product.fulfillmentProvider === "mirai" && product.providerPackageCode).map(product => [product.providerPackageCode!, product]));
   const imported: any[] = [];
   for (const pkg of packages) {
     const current = existingByCode.get(pkg.code);
@@ -966,6 +1014,62 @@ async function syncMiraiProducts() {
     if (disabled) { imported.push(disabled); broadcastProductUpdate("product_updated", disabled); }
   }
   return { balance, products: imported, vndPerUsd };
+}
+
+async function getVietcodUsdRate() {
+  const configured = Number(await storage.getSetting("vietcod_vnd_per_usd"));
+  return Number.isFinite(configured) && configured >= 1000 && configured <= 100000 ? configured : 26000;
+}
+
+async function syncVietcodProductsInternal() {
+  const [catalog, balance, vndPerUsd] = await Promise.all([getVietcodCatalog(), getVietcodBalance(), getVietcodUsdRate()]);
+  const existing = await storage.getAllProducts();
+  const existingByCode = new Map(existing.filter(product => product.fulfillmentProvider === "vietcod" && product.providerPackageCode).map(product => [product.providerPackageCode!, product]));
+  const imported: any[] = [];
+  for (const pkg of catalog.packages) {
+    const current = existingByCode.get(pkg.code);
+    const stock = vietcodPackageStock(balance.balanceVnd, pkg, vndPerUsd);
+    const product = current
+      ? await storage.updateProduct(current.id, {
+          // Once an administrator has reviewed an imported item, never replace
+          // their title, description, category, image, price, or enabled flag.
+          // Sync only provider-owned availability fields.
+          stock,
+          fulfillmentProvider: "vietcod",
+          providerPackageCode: pkg.code,
+          providerAvailable: stock > 0 ? 1 : 0,
+        })
+      : await storage.createProduct({
+          name: vietcodProductName(pkg),
+          description: vietcodProductDescription(pkg),
+          price: vietcodDefaultPrice(pkg, vndPerUsd),
+          category: vietcodCategory(pkg),
+          stock,
+          imageUrl: null,
+          countries: [],
+          stockList: null,
+          enabled: 0,
+          isHot: 0,
+          parentId: null,
+          fulfillmentProvider: "vietcod",
+          providerPackageCode: pkg.code,
+          providerAvailable: stock > 0 ? 1 : 0,
+        });
+    if (product) { imported.push(product); broadcastProductUpdate("product_updated", product); }
+  }
+  for (const product of existing.filter(item => item.fulfillmentProvider === "vietcod" && !catalog.packages.some(pkg => pkg.code === item.providerPackageCode))) {
+    const disabled = await storage.updateProduct(product.id, { stock: 0, providerAvailable: 0 });
+    if (disabled) { imported.push(disabled); broadcastProductUpdate("product_updated", disabled); }
+  }
+  return { balance, products: imported, vndPerUsd };
+}
+
+let vietcodSyncInFlight: Promise<Awaited<ReturnType<typeof syncVietcodProductsInternal>>> | null = null;
+async function syncVietcodProducts() {
+  if (vietcodSyncInFlight) return vietcodSyncInFlight;
+  vietcodSyncInFlight = syncVietcodProductsInternal();
+  try { return await vietcodSyncInFlight; }
+  finally { vietcodSyncInFlight = null; }
 }
 
 type MiraiActivityEntry = {
@@ -1067,6 +1171,15 @@ function startOrderPolling() {
     }
   }, 5 * 60 * 1000);
   miraiSyncInterval.unref();
+  if (vietcodSyncInterval) clearInterval(vietcodSyncInterval);
+  vietcodSyncInterval = setInterval(async () => {
+    try {
+      if (await vietcodConfigured()) await syncVietcodProducts();
+    } catch (error: any) {
+      console.error("Automatic additional catalog refresh failed:", error?.message || "provider unavailable");
+    }
+  }, 60 * 1000);
+  vietcodSyncInterval.unref();
   if (marketingCampaignInterval) clearInterval(marketingCampaignInterval);
   marketingCampaignInterval = setInterval(() => {
     void processMarketingCampaigns().catch(error => console.error("Marketing campaign processing failed:", error));
@@ -1083,6 +1196,10 @@ export function stopOrderPolling() {
   if (miraiSyncInterval) {
     clearInterval(miraiSyncInterval);
     miraiSyncInterval = null;
+  }
+  if (vietcodSyncInterval) {
+    clearInterval(vietcodSyncInterval);
+    vietcodSyncInterval = null;
   }
   if (marketingCampaignInterval) {
     clearInterval(marketingCampaignInterval);
@@ -2568,6 +2685,70 @@ export async function registerRoutes(
     res.status(204).send();
   });
 
+  // Additional reseller settings. The secret is encrypted at rest and is
+  // never returned to the browser. New catalog products are imported disabled
+  // so an administrator can review and price them before publishing.
+  app.get("/api/admin/vietcod", requireAdmin, async (_req, res) => {
+    try {
+      const configured = await vietcodConfigured();
+      if (!configured) return res.json({ configured: false });
+      const [balance, vndPerUsd] = await Promise.all([getVietcodBalance(), getVietcodUsdRate()]);
+      res.json({ configured: true, balance: { balanceVnd: balance.balanceVnd, balanceUsd: balance.balanceUsd }, vndPerUsd });
+    } catch (error: any) {
+      res.status(502).json({ configured: true, error: "Additional provider connection failed" });
+    }
+  });
+
+  app.post("/api/admin/vietcod", requireAdmin, async (req, res) => {
+    let previousKey: string | undefined;
+    let previousRate: string | undefined;
+    try {
+      const input = z.object({
+        apiKey: z.string().trim().regex(/^rsl_[A-Za-z0-9_-]{20,}$/, "Enter a valid reseller API key"),
+        vndPerUsd: z.coerce.number().min(1000).max(100000).optional(),
+      }).parse(req.body);
+      previousKey = await storage.getSetting("vietcod_reseller_api_key");
+      previousRate = await storage.getSetting("vietcod_vnd_per_usd");
+      if (input.vndPerUsd) await storage.setSetting("vietcod_vnd_per_usd", String(input.vndPerUsd));
+      await saveVietcodApiKey(input.apiKey);
+      const result = await syncVietcodProducts();
+      res.json({ configured: true, balance: { balanceVnd: result.balance.balanceVnd, balanceUsd: result.balance.balanceUsd }, products: result.products });
+    } catch (error: any) {
+      if (previousKey !== undefined) await storage.setSetting("vietcod_reseller_api_key", previousKey);
+      else await clearVietcodApiKey();
+      if (previousRate !== undefined) await storage.setSetting("vietcod_vnd_per_usd", previousRate);
+      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "Additional catalog synchronization failed" });
+    }
+  });
+
+  app.post("/api/admin/vietcod/sync", requireAdmin, async (req, res) => {
+    try {
+      const vndPerUsd = z.coerce.number().min(1000).max(100000).optional().parse(req.body?.vndPerUsd);
+      if (vndPerUsd) await storage.setSetting("vietcod_vnd_per_usd", String(vndPerUsd));
+      const result = await syncVietcodProducts();
+      res.json({ balance: { balanceVnd: result.balance.balanceVnd, balanceUsd: result.balance.balanceUsd }, products: result.products });
+    } catch (error: any) {
+      res.status(502).json({ error: "Additional catalog synchronization failed" });
+    }
+  });
+
+  app.delete("/api/admin/vietcod", requireAdmin, async (_req, res) => {
+    await clearVietcodApiKey();
+    res.status(204).send();
+  });
+
+  async function resolveVietcodOrderNo(apiKey: string): Promise<string> {
+    const hash = vietcodKeyHash(apiKey);
+    const [item] = await db.select({ orderNo: orderItems.providerOrderNo })
+      .from(orderItems)
+      .where(and(eq(orderItems.providerApiKeyHash, hash), eq(orderItems.fulfillmentStatus, "claimed")))
+      .limit(1);
+    if (!item?.orderNo) throw new CreditAccessError("This API key was not issued by this store or cannot be checked yet.", 400);
+    return item.orderNo;
+  }
+
+  const looksLikeVietcodKey = (apiKey: string) => /^sk-[a-z0-9]+-redge0-/i.test(apiKey.trim());
+
   // Customer access portal. These routes keep the upstream service and
   // reseller credential entirely on the server side.
   app.get("/api/access/catalog", async (_req, res) => {
@@ -2691,11 +2872,18 @@ export async function registerRoutes(
 
   app.post("/api/access/history", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub"]).optional(), page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod"]).optional(), page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
       if (input.provider === "sub") {
         if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
         const data = await getMiraiSubHistory(input.apiKey);
         return res.json({ items: (data.items || []).map(normalizeCreditHistory), total_pages: 1 });
+      }
+      if (input.provider === "vietcod") {
+        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
+        const orderNo = await resolveVietcodOrderNo(input.apiKey);
+        const usage = await checkVietcodKey(input.apiKey, orderNo);
+        const items = Array.isArray(usage.items) ? usage.items : Array.isArray(usage.history) ? usage.history : [];
+        return res.json({ items, total_pages: 1 });
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
       const upstream = await proxyPublicApi("/usage/history", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify({ page: input.page || 1, page_size: input.pageSize || 50 }) });
@@ -2708,12 +2896,17 @@ export async function registerRoutes(
 
   app.post("/api/access/refresh", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub"]).optional() }).parse(req.body || {});
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body || {});
       if (input.provider === "sub") {
         if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
         const result = await checkMiraiSubKey(input.apiKey);
         const { source: _source, ...safeResult } = result;
         return res.json({ ...safeResult, provider: "sub" });
+      }
+      if (input.provider === "vietcod") {
+        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
+        const orderNo = await resolveVietcodOrderNo(input.apiKey);
+        return res.json(await checkVietcodKey(input.apiKey, orderNo));
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
       const upstream = await proxyPublicApi("/usage/refresh", { method: "POST", headers: { Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) } });
@@ -2726,30 +2919,56 @@ export async function registerRoutes(
 
   app.post("/api/access/check", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub"]).optional() }).parse(req.body);
-      const result = await checkAccessProviders({
-        primary: async () => {
-          const upstream = await proxyPublicApi("/usage/check", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://miraiapi.com", ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}) },
-            body: JSON.stringify({ api_key: input.apiKey }), redirect: "manual", signal: AbortSignal.timeout(15000),
-          });
-          const body = await upstream.json().catch(() => null);
-          if (!upstream.ok || !body || body.success === false) {
-            throw new CreditAccessError(upstream.status === 429 ? "Too many key checks. Please try again shortly." : upstream.ok || upstream.status < 500 ? "This API key could not be verified." : "API key verification is temporarily unavailable. Please try again shortly.", upstream.status === 429 ? 429 : upstream.ok || upstream.status < 500 ? 400 : 502);
-          }
-          forwardUsageSessionCookie(upstream, res);
-          return body.data ?? body;
-        },
-        sub: () => checkMiraiSubKey(input.apiKey),
-      }, input.provider);
-      const { source: _source, ...safeResult } = result.value;
-      try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
-      res.json({ ...safeResult, provider: result.provider });
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body);
+      if (input.provider === "vietcod") {
+        const orderNo = await resolveVietcodOrderNo(input.apiKey);
+        return res.json(await checkVietcodKey(input.apiKey, orderNo));
+      }
+      // Resolve keys issued by this store before probing unrelated upstream
+      // services. This avoids disclosing a known customer key to other
+      // gateways and makes provider detection deterministic.
+      if (!input.provider) {
+        try {
+          const orderNo = await resolveVietcodOrderNo(input.apiKey);
+          return res.json(await checkVietcodKey(input.apiKey, orderNo));
+        } catch {
+          if (looksLikeVietcodKey(input.apiKey)) throw new CreditAccessError("This additional API key was not issued by this store or cannot be checked yet.", 400);
+          /* continue with the two existing access services */
+        }
+      }
+      let result: { provider: "primary" | "sub"; value: any } | undefined;
+      let firstError: unknown;
+      try {
+        result = await checkAccessProviders({
+          primary: async () => {
+            const upstream = await proxyPublicApi("/usage/check", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://miraiapi.com", ...(forwardedUsageCookie(req.headers.cookie) ? { Cookie: forwardedUsageCookie(req.headers.cookie)! } : {}) },
+              body: JSON.stringify({ api_key: input.apiKey }), redirect: "manual", signal: AbortSignal.timeout(15000),
+            });
+            const body = await upstream.json().catch(() => null);
+            if (!upstream.ok || !body || body.success === false) {
+              throw new CreditAccessError(upstream.status === 429 ? "Too many key checks. Please try again shortly." : upstream.ok || upstream.status < 500 ? "This API key could not be verified." : "API key verification is temporarily unavailable. Please try again shortly.", upstream.status === 429 ? 429 : upstream.ok || upstream.status < 500 ? 400 : 502);
+            }
+            forwardUsageSessionCookie(upstream, res);
+            return body.data ?? body;
+          },
+          sub: () => checkMiraiSubKey(input.apiKey),
+        }, input.provider);
+      } catch (error) {
+        firstError = error;
+      }
+      let resolvedResult: { provider: "primary" | "sub" | "vietcod"; value: any } | undefined = result as any;
+      if (!resolvedResult) throw firstError || new CreditAccessError("This API key could not be verified.", 400);
+      const { source: _source, ...safeResult } = resolvedResult.value;
+      if (resolvedResult.provider !== "vietcod") {
+        try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
+      }
+      res.json({ ...safeResult, provider: resolvedResult.provider });
     } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 
-  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi, fallbackUpstream?: typeof forwardAccessApi) => {
+  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi, ...fallbacks: (typeof forwardAccessApi)[]) => {
     const controller = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -2768,11 +2987,29 @@ export async function registerRoutes(
       if (typeof req.headers["content-type"] === "string") headers["Content-Type"] = req.headers["content-type"];
       const hasBody = !["GET", "HEAD"].includes(req.method) && req.body !== undefined;
       const requestInit = { method: req.method, headers, body: hasBody ? JSON.stringify(req.body) : undefined, signal: controller.signal };
-      let upstream = await upstreamRequest(upstreamPath, requestInit);
-      // Both services issue sk- keys. A key is routed to the primary gateway
-      // first, then retried against the additional gateway only after an auth
-      // rejection. This keeps one BuyBit base URL without cross-provider use.
-      if (fallbackUpstream && (upstream.status === 401 || upstream.status === 403)) {
+      const authorization = headers.Authorization || headers["x-api-key"] || headers["x-goog-api-key"] || "";
+      const apiKey = authorization.replace(/^Bearer\s+/i, "").trim();
+      const vietcodKey = looksLikeVietcodKey(apiKey);
+      if (vietcodKey) {
+        try {
+          await resolveVietcodOrderNo(apiKey);
+        } catch {
+          return res.status(401).json({ error: "This additional API key was not issued by this store or is not active." });
+        }
+      }
+      const vietcodUpstream = fallbacks[fallbacks.length - 1];
+      if (vietcodKey && !vietcodUpstream) {
+        return res.status(404).json({ error: "Use the standard BuyBit API gateway path for this key." });
+      }
+      // Provider-specific keys never fall through to another upstream. In
+      // particular, do not disclose a VietCod key after an auth rejection.
+      let upstream = await (vietcodKey ? vietcodUpstream! : upstreamRequest)(upstreamPath, requestInit);
+      // Keys from the different access providers intentionally share the same
+      // public BuyBit hostname. Try the next internal gateway only after an
+      // authentication rejection; never send a valid response through a
+      // second provider.
+      for (const fallbackUpstream of vietcodKey ? [] : fallbacks) {
+        if (upstream.status !== 401 && upstream.status !== 403) break;
         try { await upstream.body?.cancel(); } catch {}
         upstream = await fallbackUpstream(upstreamPath, requestInit);
       }
@@ -2806,10 +3043,10 @@ export async function registerRoutes(
 
   // Public, BuyBit-branded OpenAI-compatible gateway. Keep the legacy path
   // for existing customers that previously copied its configuration.
-  app.all("/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/v1/, forwardAccessApi, forwardMiraiSubApi));
+  app.all("/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/v1/, forwardAccessApi, forwardMiraiSubApi, forwardVietcodApi));
   // Claude-compatible clients append /v1/messages to this base URL. Stripping
   // /anthropic preserves that path for the same authenticated upstream.
-  app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi, forwardMiraiSubAnthropicApi));
+  app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi, forwardMiraiSubAnthropicApi, forwardVietcodAnthropicApi));
   app.all("/api/access/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/api\/access\/v1/));
   // Compatibility aliases for any early configuration copied during rollout.
   app.all("/sub/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/sub\/v1/, forwardMiraiSubApi));
@@ -2820,6 +3057,20 @@ export async function registerRoutes(
     if (!installerApps.has(appName)) return res.status(404).type("text/plain").send("Installer not found");
     try {
       const query = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+      // A store-issued VietCod key must never be sent to the legacy Mirai
+      // installer. The redeem page supplies a BuyBit-branded manual config for
+      // these keys; reject accidental direct installer calls safely.
+      if (appName === "vietcode") {
+        const key = new URLSearchParams(query).get("key");
+        if (key) {
+          try {
+            await resolveVietcodOrderNo(key);
+            return res.status(400).type("text/plain").send("Use the generated BuyBit configuration for this API key.");
+          } catch {
+            // Not a store-issued VietCod key; keep the existing installer path.
+          }
+        }
+      }
       const upstream = await forwardAccessInstaller(appName, query);
       if (!upstream.ok) return res.status(upstream.status).type("text/plain").send("Installer is temporarily unavailable");
       const content = await upstream.text();
@@ -3348,9 +3599,9 @@ export async function registerRoutes(
         if (!product || product.enabled !== 1) {
           return res.status(400).json({ error: "A product in your cart is no longer available" });
         }
-        // Mirai stock is provider-managed and may be stale between scheduled syncs;
-        // validate it against Mirai live below instead of blocking before that check.
-        if (!isMiraiProduct(product) && product.stock < requestedQuantity) {
+        // Provider-managed stock may be stale between scheduled syncs; live
+        // availability is checked below before the payment is created.
+        if (!isManagedProviderProduct(product) && product.stock < requestedQuantity) {
           return res.status(400).json({ error: `Only ${product.stock} units of ${product.name} are available` });
         }
         checkoutLines.push({
@@ -3362,16 +3613,33 @@ export async function registerRoutes(
         });
       }
 
-      const hasMiraiItems = checkoutLines.some(line => isMiraiProduct(line.product));
-      if (hasMiraiItems) {
-        if (!checkoutLines.every(line => isMiraiProduct(line.product))) {
-          return res.status(400).json({ error: "Mirai products must be purchased separately" });
+      const hasManagedItems = checkoutLines.some(line => isManagedProviderProduct(line.product));
+      if (hasManagedItems) {
+        if (!checkoutLines.every(line => isManagedProviderProduct(line.product)) || new Set(checkoutLines.map(line => line.product.fulfillmentProvider)).size > 1) {
+          return res.status(400).json({ error: "Provider products must be purchased separately" });
         }
         try {
-          const [balance, packages] = await Promise.all([getMiraiBalance(), getMiraiPackages()]);
+          const provider = checkoutLines[0].product.fulfillmentProvider;
+          const [balance, packages] = provider === "vietcod"
+            ? await Promise.all([getVietcodBalance(), getVietcodCatalog()])
+            : await Promise.all([getMiraiBalance(), getMiraiPackages()]);
+          const vndPerUsd = provider === "vietcod" ? await getVietcodUsdRate() : 26000;
+          const packageList: any[] = provider === "vietcod" ? (packages as any).packages : packages as any;
+          let providerCost = 0;
           for (const line of checkoutLines) {
-            const pkg = packages.find(item => item.code === line.product.providerPackageCode);
-            const available = pkg ? miraiPackageStock(balance.balance_vnd, pkg) : 0;
+            if (provider === "vietcod" && line.quantity !== 1) {
+              return res.status(400).json({ error: "Additional API packages can only be purchased one key at a time" });
+            }
+            const pkg = packageList.find(item => item.code === line.product.providerPackageCode);
+            let available = 0;
+            if (provider === "vietcod") {
+              if (!pkg) return res.status(400).json({ error: "A provider package is no longer available" });
+              const quote = await quoteVietcodPackage({ packageCode: line.product.providerPackageCode!, quantity: line.quantity });
+              available = quote.sufficientBalance === false || quote.inStock === false ? 0 : vietcodPackageStock((balance as any).balanceVnd, pkg, vndPerUsd);
+              providerCost += Number(quote.priceVnd || pkg.priceVnd || 0) * line.quantity;
+            } else {
+              available = pkg ? miraiPackageStock((balance as any).balance_vnd, pkg) : 0;
+            }
             const updated = await storage.updateProduct(line.product.id, {
               stock: available,
               providerAvailable: available > 0 ? 1 : 0,
@@ -3381,8 +3649,11 @@ export async function registerRoutes(
               return res.status(400).json({ error: "A product in your cart is no longer available" });
             }
           }
+          if (provider === "vietcod" && providerCost > Number((balance as any).balanceVnd || 0)) {
+            return res.status(400).json({ error: "This product is temporarily unavailable" });
+          }
         } catch (error) {
-          console.error("Mirai availability check failed:", error);
+          console.error("Provider availability check failed:", error);
           return res.status(503).json({ error: "This product is temporarily unavailable" });
         }
       }
@@ -3463,9 +3734,11 @@ export async function registerRoutes(
         productName: line.displayName,
         quantity: line.quantity,
         unitPrice: line.product.price,
-        providerExternalOrderId: isMiraiProduct(line.product) ? `${orderId}-${line.product.id}` : null,
-        providerIdempotencyKey: isMiraiProduct(line.product) ? newProviderIdempotencyKey() : null,
-        providerPackageCode: isMiraiProduct(line.product) ? line.product.providerPackageCode : null,
+        providerExternalOrderId: isManagedProviderProduct(line.product) ? `${orderId}-${line.product.id}` : null,
+        providerIdempotencyKey: isManagedProviderProduct(line.product)
+          ? (line.product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey() : newProviderIdempotencyKey())
+          : null,
+        providerPackageCode: isManagedProviderProduct(line.product) ? line.product.providerPackageCode : null,
       })));
 
       // Construct IPN callback URL using REPLIT_DOMAINS
@@ -3848,7 +4121,7 @@ export async function registerRoutes(
       if (productIds.length) {
         const selected = await db.select().from(products).where(inArray(products.id, productIds));
         if (selected.length !== productIds.length) return res.status(400).json({ error: "One or more selected products no longer exist" });
-        if (selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) {
+        if (selected.some(product => product.enabled !== 1 || (["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0))) {
           return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
         }
       }
@@ -3888,7 +4161,7 @@ export async function registerRoutes(
         const productIds = [...new Set(input.productIds)];
         if (productIds.length) {
           const selected = await db.select().from(products).where(inArray(products.id, productIds));
-          if (selected.length !== productIds.length || selected.some(product => product.enabled !== 1 || (product.fulfillmentProvider === "mirai" && product.providerAvailable === 0))) return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
+          if (selected.length !== productIds.length || selected.some(product => product.enabled !== 1 || (["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0))) return res.status(400).json({ error: "Only enabled and currently available products can be promoted" });
         }
         updates.productIds = JSON.stringify(productIds);
       }
@@ -4436,9 +4709,10 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      const [tokenApi, creditApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus()]);
+      const [tokenApi, creditApi, additionalApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus(), getVietcodGatewayStatus()]);
       statuses.tokenApi = tokenApi;
       statuses.creditApi = creditApi;
+      statuses.additionalApi = additionalApi;
       try {
         if (nowPaymentsService.isConfigured()) {
           const apiStatus = await nowPaymentsService.getApiStatus();
@@ -4492,9 +4766,10 @@ export async function registerRoutes(
       const statuses: Record<string, any> = {};
       statuses.server = { status: "operational", message: "Server is running" };
 
-      const [tokenApi, creditApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus()]);
+      const [tokenApi, creditApi, additionalApi] = await Promise.all([getTokenGatewayStatus(), getMiraiSubGatewayStatus(), getVietcodGatewayStatus()]);
       statuses.tokenApi = tokenApi;
       statuses.creditApi = creditApi;
+      statuses.additionalApi = additionalApi;
       
       try {
         if (nowPaymentsService.isConfigured()) {
