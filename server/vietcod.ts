@@ -104,10 +104,16 @@ function usableModels(values: unknown[]): string[] { return [...new Set(values.f
 function modelsFrom(...values: unknown[]): string[] {
   const result = new Set<string>();
   for (const value of values) {
-    for (const item of stringList(value)) if (/^[A-Za-z][A-Za-z0-9._:-]{1,159}$/.test(item)) result.add(item);
+    for (const item of stringList(value)) {
+      if (!isGenericModelLabel(item) && /^[A-Za-z][A-Za-z0-9._:-]{1,159}$/.test(item)) result.add(item);
+    }
     if (typeof value === "string") {
-      for (const match of value.matchAll(/(?:<code[^>]*>)([A-Za-z][A-Za-z0-9._:-]{1,159})(?:<\/code>)/gi)) result.add(match[1]);
-      for (const match of value.matchAll(/\b(?:gpt|claude|gemini|deepseek|muse|codex|fable|sonnet|opus|haiku)[A-Za-z0-9._:-]*/gi)) result.add(match[0]);
+      for (const match of value.matchAll(/(?:<code[^>]*>)([A-Za-z][A-Za-z0-9._:-]{1,159})(?:<\/code>)/gi)) {
+        if (!isGenericModelLabel(match[1])) result.add(match[1]);
+      }
+      for (const match of value.matchAll(/\b(?:gpt|claude|gemini|deepseek|muse|codex|fable|sonnet|opus|haiku)[A-Za-z0-9._:-]*/gi)) {
+        if (!isGenericModelLabel(match[0])) result.add(match[0]);
+      }
     }
   }
   return [...result];
@@ -162,7 +168,7 @@ export function deriveVietcodSetupProfile(input: {
 }): VietcodSetupProfile {
   const models = modelsFrom(input.models);
   const hint = typeof input.productName === "string" ? input.productName : "";
-  if (!models.length && /deepseek/i.test(hint)) models.push("deepseek-v4.1");
+  if (!models.length && (input.productId === "cg-api-key-deepseek" || /deepseek/i.test(hint))) models.push("deepseek-v4.1");
   const known = (input.productId && VERIFIED_PRODUCT_PROTOCOLS[input.productId]) || protocolFromModels(models) || (/deepseek/i.test(hint) ? VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-deepseek"] : undefined);
   const endpoint = endpointPath(input.endpoint) || known?.endpoint;
   const protocol = protocolFromEndpoint(endpoint) || known?.protocol || "unknown";

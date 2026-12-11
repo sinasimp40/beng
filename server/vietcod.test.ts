@@ -144,6 +144,14 @@ describe("VietCod catalog and order helpers", () => {
     }
     assert.deepEqual(deriveVietcodSetupProfile({ productId: "cg-api-key-deepseek", models: ["deepseek-v4.1"] }).models, ["deepseek-v4.1"]);
   });
+  it("does not treat an all-model label as an available model", () => {
+    const profile = deriveVietcodSetupProfile({ productId: "cg-api-key-deepseek", models: ["All models"] });
+    assert.deepEqual(profile.models, ["deepseek-v4.1"]);
+    const usage = normalizeVietcodUsage({ isActive: true, allowedModels: ["deepseek-v4.1", "deepseek-v4.2"] }, "sk-test", {
+      productId: "cg-api-key-codex", models: [], protocol: "responses",
+    });
+    assert.deepEqual((usage.setup as { models: string[] }).models, ["deepseek-v4.1", "deepseek-v4.2"]);
+  });
   it("generates Claude setup with key-specific models and discovery enabled for Desktop", () => {
     const settings = JSON.parse(buildVietcodClaudeCodeSettings({
       baseUrl: "https://buybit.cloud/anthropic", apiKey: "sk-vietcod-key",
