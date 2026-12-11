@@ -2791,7 +2791,7 @@ export async function registerRoutes(
     const hash = vietcodKeyHash(apiKey);
     const [item] = await db.select({ orderNo: orderItems.providerOrderNo, providerModels: orderItems.providerModels, productId: orderItems.productId, providerPackageCode: orderItems.providerPackageCode })
       .from(orderItems)
-      .where(and(eq(orderItems.providerApiKeyHash, hash), eq(orderItems.fulfillmentStatus, "claimed")))
+      .where(eq(orderItems.providerApiKeyHash, hash))
       .limit(1);
     if (!item?.orderNo) throw new CreditAccessError("This API key was not issued by this store or cannot be checked yet.", 400);
     const product = await storage.getProduct(item.productId);
