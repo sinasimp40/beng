@@ -2821,7 +2821,7 @@ export async function registerRoutes(
     return checkVietcodKey(apiKey, setup);
   }
 
-  const looksLikeVietcodKey = (apiKey: string) => /^sk-[a-z0-9]+-redge0-[A-Za-z0-9_-]+$/i.test(apiKey.trim());
+  const looksLikeVietcodKey = (apiKey: string) => /^sk-[A-Za-z0-9][A-Za-z0-9_-]{5,298}$/.test(apiKey.trim());
 
   // Customer access portal. These routes keep the upstream service and
   // reseller credential entirely on the server side.

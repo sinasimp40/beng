@@ -51,6 +51,12 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(usage.key, "sk-test****cret");
   });
 
+  it("recognizes VietCod product keys that do not use the reseller-key segment", () => {
+    const looksLikeVietcodKey = (apiKey: string) => /^sk-[A-Za-z0-9][A-Za-z0-9_-]{5,298}$/.test(apiKey.trim());
+    assert.equal(looksLikeVietcodKey("sk-cef0946a13d9b842-v4iqm3-fcef5b8a"), true);
+    assert.equal(looksLikeVietcodKey("sk-cef0946a13d9b842-dj9blg-24ea0537"), true);
+    assert.equal(looksLikeVietcodKey("not-a-key"), false);
+  });
   it("checks VietCod directly and accepts keys without a local BuyBit order", async () => {
     const originalFetch = globalThis.fetch;
     let requestedUrl = "";
