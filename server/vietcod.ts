@@ -401,11 +401,12 @@ export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: str
   return {
     provider: "vietcod", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
     plan: stringFrom(data, ["planName"]), expires_at: data.expiresAt,
-    quota_total: totalQuota, quota_remaining: remaining, requests_24h: totalRequests,
+    quota_total: totalQuota, quota_remaining: remaining, unlimited: quota.isUnlimitedAll === true,
+    requests_24h: undefined, total_requests: totalRequests, hide_requests_log: data.hideRequestsLog === true,
     models: liveModels.length ? liveModels : storedSetup?.models || [],
     ...(setup ? { setup } : {}),
     items, key: apiKey.slice(0, 7) + "****" + apiKey.slice(-4),
-    history_total_tokens: totalUsed, total_requests: totalRequests, customer_model: stringFrom(data, ["customerModel"]),
+    history_total_tokens: totalUsed, customer_model: stringFrom(data, ["customerModel"]),
   };
 }
 export async function checkVietcodKey(apiKey: string, storedSetup?: VietcodSetupProfile): Promise<Record<string, unknown>> {

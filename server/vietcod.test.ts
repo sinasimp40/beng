@@ -71,6 +71,23 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(usage.key, "sk-test****cret");
   });
 
+  it("preserves hidden history and lifetime totals for plans that suppress request rows", () => {
+    const usage = normalizeVietcodUsage({
+      isActive: true,
+      totalRequests: 51,
+      hideRequestsLog: true,
+      quotaOverview: { totalQuota: 0, totalUsedTokens: 4608, remainingTokens: 0, isUnlimitedAll: true },
+      recentRequests: [],
+    }, "sk-test-hidden-log");
+
+    assert.equal(usage.total_requests, 51);
+    assert.equal(usage.requests_24h, undefined);
+    assert.equal(usage.history_total_tokens, 4608);
+    assert.equal(usage.unlimited, true);
+    assert.equal(usage.hide_requests_log, true);
+    assert.deepEqual(usage.items, []);
+  });
+
   it("recognizes VietCod product keys that do not use the reseller-key segment", () => {
     const looksLikeVietcodKey = (apiKey: string) => /^sk-[A-Za-z0-9][A-Za-z0-9_-]{5,298}$/.test(apiKey.trim());
     assert.equal(looksLikeVietcodKey("sk-cef0946a13d9b842-v4iqm3-fcef5b8a"), true);
