@@ -2789,12 +2789,23 @@ export async function registerRoutes(
 
   async function resolveVietcodAccess(apiKey: string): Promise<{ orderNo: string; setup?: VietcodSetupProfile }> {
     const hash = vietcodKeyHash(apiKey);
-    const [item] = await db.select({ orderNo: orderItems.providerOrderNo, providerModels: orderItems.providerModels })
+    const [item] = await db.select({ orderNo: orderItems.providerOrderNo, providerModels: orderItems.providerModels, productId: orderItems.productId, providerPackageCode: orderItems.providerPackageCode })
       .from(orderItems)
       .where(and(eq(orderItems.providerApiKeyHash, hash), eq(orderItems.fulfillmentStatus, "claimed")))
       .limit(1);
     if (!item?.orderNo) throw new CreditAccessError("This API key was not issued by this store or cannot be checked yet.", 400);
-    return { orderNo: item.orderNo, setup: parseVietcodSetupProfile(item.providerModels) };
+    const product = await storage.getProduct(item.productId);
+    const storedSetup = parseVietcodSetupProfile(item.providerModels);
+    const [codeProductId, codePackageId] = (item.providerPackageCode || product?.providerPackageCode || "").split("::", 2);
+    const productId = storedSetup?.productId || codeProductId;
+    const setup = deriveVietcodSetupProfile({
+      productId,
+      packageId: storedSetup?.packageId || codePackageId,
+      productName: storedSetup?.productName || product?.name,
+      models: storedSetup?.models?.length ? storedSetup.models : productId === "cg-api-key-deepseek" ? ["deepseek-v4.1"] : undefined,
+      endpoint: storedSetup?.endpoint,
+    });
+    return { orderNo: item.orderNo, setup };
   }
 
   async function resolveVietcodOrderNo(apiKey: string): Promise<string> {
@@ -2802,6 +2813,9 @@ export async function registerRoutes(
   }
 
   async function checkVietcodAccessKey(apiKey: string): Promise<Record<string, unknown>> {
+    // VietCod's usage service is the source of truth for key validity, model
+    // access, quota, expiry, and request history. A local order is only an
+    // optional source of the exact purchased product profile.
     let setup: VietcodSetupProfile | undefined;
     try { setup = (await resolveVietcodAccess(apiKey)).setup; } catch {}
     return checkVietcodKey(apiKey, setup);
@@ -3113,6 +3127,7 @@ export async function registerRoutes(
   // Claude-compatible clients append /v1/messages to this base URL. Stripping
   // /anthropic preserves that path for the same authenticated upstream.
   app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi, forwardMiraiSubAnthropicApi, forwardVietcodAnthropicApi));
+  // Legacy provider-labeled routes remain for previously issued configurations.
   app.all("/vietcod/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/vietcod\/v1/, forwardVietcodApi, true));
   app.all("/vietcod/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/vietcod\/anthropic/, forwardVietcodAnthropicApi, true));
   app.all("/api/access/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/api\/access\/v1/));

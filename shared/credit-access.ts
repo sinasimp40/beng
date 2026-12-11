@@ -32,7 +32,7 @@ export function accessTimestamp(value?: string | number | null): number | null {
 
 export type CreditSetupApp = "claude-code" | "claude-desktop" | "codex" | "opencode" | "roo-code";
 export const creditApps = (family: CreditFamily): CreditSetupApp[] => family === "claude" ? ["claude-desktop", "claude-code", "opencode", "roo-code"] : ["codex", "opencode", "roo-code"];
-export type CreditSetupInput = { origin: string; family: CreditFamily; app: CreditSetupApp; apiKey: string; models: string[]; model: string; opus: string; sonnet: string; haiku: string };
+export type CreditSetupInput = { origin: string; family: CreditFamily; app: CreditSetupApp; apiKey: string; models: string[]; model: string; opus: string; sonnet: string; haiku: string; gateway?: { openAiBaseUrl: string; anthropicBaseUrl: string } };
 type SetupFile = { dir: string; file: string; content: string; ifMissing?: boolean };
 
 const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -47,7 +47,7 @@ export function buildCreditSetup(input: CreditSetupInput) {
   const choose = (value: string) => models.includes(value) ? value : models[0] || "YOUR_MODEL";
   const model = choose(input.model), opus = choose(input.opus), sonnet = choose(input.sonnet), haiku = choose(input.haiku);
   const apiKey = input.apiKey.trim() || "sk-YOUR_KEY";
-  const openAiBaseUrl = `${origin}/credit/v1`, anthropicBaseUrl = `${origin}/credit/anthropic`;
+  const openAiBaseUrl = input.gateway?.openAiBaseUrl || `${origin}/credit/v1`, anthropicBaseUrl = input.gateway?.anthropicBaseUrl || `${origin}/credit/anthropic`;
   const claudeImport = input.app === "claude-code" || input.app === "claude-desktop";
   let pkg = "", files: SetupFile[] = [], config = "", after = "";
   if (input.app === "claude-code") {

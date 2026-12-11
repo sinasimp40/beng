@@ -4,8 +4,8 @@ import { describe, it } from "node:test";
 // These tests cover pure helpers only; a placeholder connection string is
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-const { buildVietcodOrderPayload, normalizeVietcodCatalog, normalizeVietcodUsage, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
-const { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, vietcodBaseUrls } = await import("../shared/vietcod-access");
+const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, normalizeVietcodCatalog, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
+const { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, buildVietcodSetup, vietcodBaseUrls, vietcodSetupApps } = await import("../shared/vietcod-access");
 
 describe("VietCod catalog and order helpers", () => {
   it("normalizes nested packages and preserves models, duration, and upstream availability", () => {
@@ -51,6 +51,28 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(usage.key, "sk-test****cret");
   });
 
+  it("checks VietCod directly and accepts keys without a local BuyBit order", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    globalThis.fetch = async (input) => {
+      requestedUrl = String(input);
+      return new Response(JSON.stringify({ success: true, data: {
+        planName: "DeepSeek API", isActive: true, allowedModels: ["deepseek-v4.1"],
+        quotaOverview: { totalQuota: 1000, totalUsedTokens: 25, remainingTokens: 975 },
+        recentRequests: [{ model: "deepseek-v4.1", promptTokens: 10, completionTokens: 15, status: "success" }],
+      } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    try {
+      const usage = await checkVietcodKey("sk-vietcod-test");
+      assert.match(requestedUrl, /^https:\/\/usage\.vietcod\.com\/api\/usage\?key=/);
+      assert.equal(usage.state, "active");
+      assert.deepEqual(usage.models, ["deepseek-v4.1"]);
+      assert.equal((usage.items as Record<string, unknown>[]).length, 1);
+      assert.equal((usage.setup as Record<string, unknown>).protocol, "chat-completions");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
   it("rejects encoded traversal and retains ordinary API query strings", () => {
     assert.equal(safeVietcodPath("/responses?stream=true"), "/responses?stream=true");
     for (const path of ["//evil.test/path", "/../admin", "/%2e%2e/admin", "/a%2fb", "/a\\b"]) {
@@ -60,23 +82,74 @@ describe("VietCod catalog and order helpers", () => {
 
   it("uses separate BuyBit OpenAI and Anthropic gateway paths", () => {
     assert.deepEqual(vietcodBaseUrls("https://buybit.cloud/"), {
-      openAi: "https://buybit.cloud/vietcod/v1",
-      anthropic: "https://buybit.cloud/vietcod/anthropic",
+      openAi: "https://buybit.cloud/v1",
+      anthropic: "https://buybit.cloud/anthropic",
     });
   });
 
+  it("builds protocol-specific Quick Setup configs on generic BuyBit URLs", () => {
+    assert.deepEqual(vietcodSetupApps("messages"), ["claude-desktop", "claude-code", "opencode", "roo-code"]);
+    assert.deepEqual(vietcodSetupApps("responses"), ["codex", "api"]);
+    assert.deepEqual(vietcodSetupApps("chat-completions"), ["opencode", "roo-code", "api"]);
+    assert.deepEqual(vietcodSetupApps("videos"), ["api"]);
+
+    const desktop = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-desktop", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    const desktopJson = JSON.parse(desktop.config);
+    assert.equal(desktopJson.inference.baseUrl, "https://buybit.cloud/anthropic");
+    assert.equal(desktopJson.hasCompletedOnboarding, true);
+    assert.equal(desktopJson.models.discoveryEnabled, true);
+
+    const claudeCli = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-code", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    assert.match(claudeCli.config, /https:\/\/buybit\.cloud\/anthropic/);
+    assert.doesNotMatch(claudeCli.commands.powershell, /vietcod/i);
+
+    const opencode = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", app: "opencode", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    const openCodeJson = JSON.parse(opencode.config);
+    assert.equal(openCodeJson.provider.buybit_credit.options.baseURL, "https://buybit.cloud/anthropic/v1");
+    assert.equal(openCodeJson.model, "buybit_credit/Claude-Opus");
+
+    const deepseek = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "chat-completions", endpoint: "/v1/chat/completions", app: "api", apiKey: "sk-test", models: ["deepseek-v4.1"], model: "deepseek-v4.1" });
+    assert.match(deepseek.config, /https:\/\/buybit\.cloud\/v1\/chat\/completions/);
+    assert.match(deepseek.config, /Model ID: deepseek-v4\.1/);
+    assert.match(deepseek.config, /deepseek-v4\.1/);
+    assert.doesNotMatch(deepseek.config, /vietcod/i);
+
+    const video = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "videos", endpoint: "/v1/videos/generations", app: "api", apiKey: "sk-test", models: ["muse-video"], model: "muse-video" });
+    assert.match(video.config, /https:\/\/buybit\.cloud\/v1\/videos\/generations/);
+    assert.match(video.config, /Model ID: muse-video/);
+    assert.doesNotMatch(video.config, /"messages"/);
+  });
+  it("maps every sandbox-verified product to its purchased API protocol", () => {
+    const fixtures = [
+      ["vietcod-api-bear-pack", "chat-completions", "/v1/chat/completions"],
+      ["cg-claude-opus-48", "messages", "/v1/messages"],
+      ["cg-api-key-codex", "responses", "/v1/responses"],
+      ["cg-api-key-video-muse", "videos", "/v1/videos/generations"],
+      ["cg-api-key-image-studio", "images", "/v1/images/generations"],
+      ["cg-api-key-deepseek", "chat-completions", "/v1/chat/completions"],
+      ["hotro-api-gemini-flash-3-8", "chat-completions", "/v1/chat/completions"],
+    ] as const;
+    for (const [productId, protocol, endpoint] of fixtures) {
+      const profile = deriveVietcodSetupProfile({ productId, models: productId === "cg-api-key-deepseek" ? ["deepseek-v4.1"] : [] });
+      assert.equal(profile.protocol, protocol, productId);
+      assert.equal(profile.endpoint, endpoint, productId);
+      const restored = parseVietcodSetupProfile(JSON.stringify(profile));
+      assert.equal(restored?.protocol, protocol, productId);
+    }
+    assert.deepEqual(deriveVietcodSetupProfile({ productId: "cg-api-key-deepseek", models: ["deepseek-v4.1"] }).models, ["deepseek-v4.1"]);
+  });
   it("generates Claude setup with key-specific models and discovery enabled for Desktop", () => {
     const settings = JSON.parse(buildVietcodClaudeCodeSettings({
-      baseUrl: "https://buybit.cloud/vietcod/anthropic", apiKey: "sk-vietcod-key",
+      baseUrl: "https://buybit.cloud/anthropic", apiKey: "sk-vietcod-key",
       opus: "Claude-Opus", sonnet: "Claude-Sonnet", haiku: "Claude-Fable",
     }));
-    assert.equal(settings.env.ANTHROPIC_BASE_URL, "https://buybit.cloud/vietcod/anthropic");
+    assert.equal(settings.env.ANTHROPIC_BASE_URL, "https://buybit.cloud/anthropic");
     assert.equal(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "Claude-Opus");
     assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "Claude-Sonnet");
     assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "Claude-Fable");
 
-    const desktop = JSON.parse(buildVietcodClaudeDesktopConfig("https://buybit.cloud/vietcod/anthropic", "sk-vietcod-key"));
-    assert.equal(desktop.inference.baseUrl, "https://buybit.cloud/vietcod/anthropic");
+    const desktop = JSON.parse(buildVietcodClaudeDesktopConfig("https://buybit.cloud/anthropic", "sk-vietcod-key"));
+    assert.equal(desktop.inference.baseUrl, "https://buybit.cloud/anthropic");
     assert.equal(desktop.inference.credential.apiKey, "sk-vietcod-key");
     assert.equal(desktop.models.discoveryEnabled, true);
   });
