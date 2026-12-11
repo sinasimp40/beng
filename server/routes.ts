@@ -135,8 +135,7 @@ async function getSystemStatusSnapshot() {
   ]);
   statuses.tokenApi = tokenApi;
   statuses.creditApi = creditApi;
-  // This is intentionally presented as a generic additional gateway on the
-  // public status page; the upstream reseller name is an internal detail.
+  // Keep the provider identity private on the public status page.
   statuses.additionalApi = await getVietcodGatewayStatus();
 
   try {
@@ -714,7 +713,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         }
         if (product.fulfillmentProvider === "vietcod") {
           touchedVietcod = true;
-           if (item.quantity !== 1) throw new Error("Additional API packages can only be fulfilled one key at a time");
+          if (item.quantity !== 1) throw new Error("VietCod packages can only be fulfilled one key at a time");
           const result = await purchaseVietcodPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
            if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
           if (!["completed", "fulfilled", "success"].includes(result.status.toLowerCase())) throw new Error("Provider order was not fulfilled");
@@ -728,6 +727,13 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
             providerApiKeyHash: vietcodKeyHash(result.credentials.apiKey),
             providerModels: JSON.stringify(result.credentials.models),
           });
+          try {
+            await addVietcodActivity("issued", result.credentials.apiKey, {
+              actorEmail: order.email,
+              actorUserId: order.userId ?? undefined,
+              guest: !order.userId,
+            });
+          } catch { console.error("VietCod fulfillment succeeded; activity log could not be updated."); }
           deliveries.push(delivery);
         } else {
           touchedMirai = true;
@@ -740,7 +746,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         }
        }
        if (touchedMirai) try { await syncMiraiProducts(); } catch (refreshError) { console.error("Mirai balance refresh failed:", refreshError); }
-       if (touchedVietcod) try { await syncVietcodProducts(); } catch (refreshError) { console.error("Additional catalog refresh failed:", refreshError); }
+       if (touchedVietcod) try { await syncVietcodProducts(); } catch (refreshError) { console.error("VietCod catalog refresh failed:", refreshError); }
       } catch (error: any) {
         const previousStatus = order.status;
         const failed = await storage.updateOrder(order.id, {
@@ -1089,6 +1095,19 @@ type MiraiActivityEntry = {
 
 type PublicMiraiActivityEntry = Pick<MiraiActivityEntry, "id" | "action" | "code" | "apiKey" | "actorEmail" | "actorUserId" | "guest" | "createdAt"> & { secretsAvailable: boolean };
 
+type VietcodActivityEntry = {
+  id: string;
+  action: "issued" | "check";
+  apiKey?: string;
+  protectedApiKey?: string;
+  actorEmail?: string;
+  actorUserId?: string;
+  guest: boolean;
+  createdAt: string;
+};
+
+type PublicVietcodActivityEntry = Omit<VietcodActivityEntry, "protectedApiKey"> & { secretsAvailable: boolean };
+
 function parseMiraiActivity(raw?: string): MiraiActivityEntry[] {
   try {
     const entries: unknown = JSON.parse(raw || "[]");
@@ -1154,6 +1173,24 @@ async function addMiraiActivity(req: Request, action: MiraiActivityEntry["action
     createdAt: new Date().toISOString(),
   });
   await storage.setSetting("mirai_activity_log", JSON.stringify(previous.slice(0, 200)));
+}
+
+function parseVietcodActivity(raw?: string): VietcodActivityEntry[] {
+  try {
+    const entries: unknown = JSON.parse(raw || "[]");
+    return Array.isArray(entries) ? entries.slice(0, 200) as VietcodActivityEntry[] : [];
+  } catch { return []; }
+}
+
+function toPublicVietcodActivity(entries: VietcodActivityEntry[]): PublicVietcodActivityEntry[] {
+  return entries.map(({ protectedApiKey, ...entry }) => ({ ...entry, secretsAvailable: Boolean(protectedApiKey) }));
+}
+
+async function addVietcodActivity(action: VietcodActivityEntry["action"], apiKey: string, identity: { actorEmail?: string; actorUserId?: string; guest: boolean }) {
+  const previous = parseVietcodActivity(await storage.getSetting("vietcod_activity_log"));
+  const mask = (value: string) => value.length > 10 ? `${value.slice(0, 5)}****${value.slice(-4)}` : "****";
+  previous.unshift({ id: crypto.randomUUID(), action, apiKey: mask(apiKey), protectedApiKey: encryptToken(apiKey), ...identity, createdAt: new Date().toISOString() });
+  await storage.setSetting("vietcod_activity_log", JSON.stringify(previous.slice(0, 200)));
 }
 // Start background order polling (every 30 seconds)
 function startOrderPolling() {
@@ -2685,17 +2722,44 @@ export async function registerRoutes(
     res.status(204).send();
   });
 
-  // Additional reseller settings. The secret is encrypted at rest and is
+  // VietCod reseller settings. The secret is encrypted at rest and is
   // never returned to the browser. New catalog products are imported disabled
   // so an administrator can review and price them before publishing.
   app.get("/api/admin/vietcod", requireAdmin, async (_req, res) => {
+    const configured = await vietcodConfigured();
+    const [activity, vndPerUsd] = await Promise.all([
+      storage.getSetting("vietcod_activity_log"),
+      getVietcodUsdRate(),
+    ]);
+    let balance: Awaited<ReturnType<typeof getVietcodBalance>> | undefined;
+    let connectionError: string | undefined;
+    if (configured) {
+      try { balance = await getVietcodBalance(); }
+      catch { connectionError = "VietCod connection failed"; }
+    }
+    res.json({ configured, activity: toPublicVietcodActivity(parseVietcodActivity(activity)), ...(balance ? { balance: { balanceVnd: balance.balanceVnd, balanceUsd: balance.balanceUsd } } : {}), ...(connectionError ? { error: connectionError } : {}), vndPerUsd });
+  });
+
+  app.post("/api/admin/vietcod/activity/:id/reveal", requireAdmin, async (req, res) => {
+    const auth = getRequestSession(req);
+    if (!auth || auth.session.role !== "admin") return res.status(401).json({ error: "Session expired" });
+    if (!canAttemptMiraiReveal(auth.session.userId)) return res.status(429).json({ error: "Too many password attempts. Try again in 10 minutes." });
     try {
-      const configured = await vietcodConfigured();
-      if (!configured) return res.json({ configured: false });
-      const [balance, vndPerUsd] = await Promise.all([getVietcodBalance(), getVietcodUsdRate()]);
-      res.json({ configured: true, balance: { balanceVnd: balance.balanceVnd, balanceUsd: balance.balanceUsd }, vndPerUsd });
-    } catch (error: any) {
-      res.status(502).json({ configured: true, error: "Additional provider connection failed" });
+      const input = z.object({ password: z.string().min(1).max(256) }).strict().parse(req.body);
+      const user = await storage.getUser(auth.session.userId);
+      if (!user || user.role !== "admin" || !(await verifyPassword(input.password, user.password))) {
+        recordMiraiRevealFailure(auth.session.userId);
+        return res.status(401).json({ error: "Admin password is incorrect" });
+      }
+      miraiRevealAttempts.delete(auth.session.userId);
+      const entry = parseVietcodActivity(await storage.getSetting("vietcod_activity_log")).find(item => item.id === req.params.id);
+      if (!entry) return res.status(404).json({ error: "Activity entry was not found" });
+      if (!entry.protectedApiKey) return res.status(410).json({ error: "Full API key is unavailable for this activity entry" });
+      res.json({ id: entry.id, apiKey: decryptToken(entry.protectedApiKey) });
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error: "Enter your admin password" });
+      console.error("VietCod activity reveal failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ error: "Could not reveal activity API key" });
     }
   });
 
@@ -2717,7 +2781,7 @@ export async function registerRoutes(
       if (previousKey !== undefined) await storage.setSetting("vietcod_reseller_api_key", previousKey);
       else await clearVietcodApiKey();
       if (previousRate !== undefined) await storage.setSetting("vietcod_vnd_per_usd", previousRate);
-      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "Additional catalog synchronization failed" });
+      res.status(error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "VietCod catalog synchronization failed" });
     }
   });
 
@@ -2728,7 +2792,7 @@ export async function registerRoutes(
       const result = await syncVietcodProducts();
       res.json({ balance: { balanceVnd: result.balance.balanceVnd, balanceUsd: result.balance.balanceUsd }, products: result.products });
     } catch (error: any) {
-      res.status(502).json({ error: "Additional catalog synchronization failed" });
+      res.status(502).json({ error: "VietCod catalog synchronization failed" });
     }
   });
 
@@ -2879,7 +2943,7 @@ export async function registerRoutes(
         return res.json({ items: (data.items || []).map(normalizeCreditHistory), total_pages: 1 });
       }
       if (input.provider === "vietcod") {
-        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
         const usage = await checkVietcodKey(input.apiKey);
         const items = Array.isArray(usage.items) ? usage.items : Array.isArray(usage.history) ? usage.history : [];
         return res.json({ items, total_pages: 1 });
@@ -2903,7 +2967,7 @@ export async function registerRoutes(
         return res.json({ ...safeResult, provider: "sub" });
       }
       if (input.provider === "vietcod") {
-        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
         return res.json(await checkVietcodKey(input.apiKey));
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
@@ -2919,21 +2983,20 @@ export async function registerRoutes(
     try {
       const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body);
       if (input.provider === "vietcod") {
-        if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
-        return res.json(await checkVietcodKey(input.apiKey));
+        if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
+        const usage = await checkVietcodKey(input.apiKey);
+        try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
+        return res.json(usage);
       }
       // Resolve keys issued by this store before probing unrelated upstream
       // services. This avoids disclosing a known customer key to other
       // gateways and makes provider detection deterministic.
       if (!input.provider) {
-        try {
-          await resolveVietcodOrderNo(input.apiKey);
-        } catch {
-          if (!looksLikeVietcodKey(input.apiKey)) {
-            /* continue with the two existing access services */
-          }
+        if (looksLikeVietcodKey(input.apiKey)) {
+          const usage = await checkVietcodKey(input.apiKey);
+          try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
+          return res.json(usage);
         }
-        if (looksLikeVietcodKey(input.apiKey)) return res.json(await checkVietcodKey(input.apiKey));
       }
       let result: { provider: "primary" | "sub"; value: any } | undefined;
       let firstError: unknown;
@@ -2967,7 +3030,9 @@ export async function registerRoutes(
     } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 
-  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi, ...fallbacks: (typeof forwardAccessApi)[]) => {
+  const forwardCustomerApi = async (req: Request, res: Response, routePrefix: RegExp, upstreamRequest = forwardAccessApi, ...fallbackArgs: unknown[]) => {
+    const lockedVietcod = fallbackArgs[fallbackArgs.length - 1] === true;
+    const fallbacks = fallbackArgs.filter((item): item is typeof forwardAccessApi => typeof item === "function");
     const controller = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -2989,14 +3054,26 @@ export async function registerRoutes(
       const authorization = headers.Authorization || headers["x-api-key"] || headers["x-goog-api-key"] || "";
       const apiKey = authorization.replace(/^Bearer\s+/i, "").trim();
       const vietcodKey = looksLikeVietcodKey(apiKey);
+      if (lockedVietcod && !vietcodKey) {
+        return res.status(401).json({ error: "Enter a valid VietCod API key." });
+      }
+      if (lockedVietcod && !vietcodKey) {
+        return res.status(401).json({ error: "Enter a valid VietCod API key." });
+      }
       if (vietcodKey) {
         try {
           await resolveVietcodOrderNo(apiKey);
         } catch {
-          return res.status(401).json({ error: "This additional API key was not issued by this store or is not active." });
+          return res.status(401).json({ error: "This VietCod API key was not issued by this store or is not active." });
         }
       }
-      const vietcodUpstream = fallbacks[fallbacks.length - 1];
+      const vietcodUpstream = lockedVietcod ? upstreamRequest : fallbacks[fallbacks.length - 1];
+      if (lockedVietcod && !vietcodUpstream) {
+        return res.status(404).json({ error: "VietCod gateway route is unavailable." });
+      }
+      if (lockedVietcod && !vietcodUpstream) {
+        return res.status(404).json({ error: "VietCod gateway route is unavailable." });
+      }
       if (vietcodKey && !vietcodUpstream) {
         return res.status(404).json({ error: "Use the standard BuyBit API gateway path for this key." });
       }
@@ -3046,6 +3123,8 @@ export async function registerRoutes(
   // Claude-compatible clients append /v1/messages to this base URL. Stripping
   // /anthropic preserves that path for the same authenticated upstream.
   app.all("/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/anthropic/, forwardAnthropicAccessApi, forwardMiraiSubAnthropicApi, forwardVietcodAnthropicApi));
+  app.all("/vietcod/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/vietcod\/v1/, forwardVietcodApi, true));
+  app.all("/vietcod/anthropic/*", (req, res) => forwardCustomerApi(req, res, /^\/vietcod\/anthropic/, forwardVietcodAnthropicApi, true));
   app.all("/api/access/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/api\/access\/v1/));
   // Compatibility aliases for any early configuration copied during rollout.
   app.all("/sub/v1/*", (req, res) => forwardCustomerApi(req, res, /^\/sub\/v1/, forwardMiraiSubApi));
@@ -3627,7 +3706,7 @@ export async function registerRoutes(
           let providerCost = 0;
           for (const line of checkoutLines) {
             if (provider === "vietcod" && line.quantity !== 1) {
-              return res.status(400).json({ error: "Additional API packages can only be purchased one key at a time" });
+              return res.status(400).json({ error: "VietCod packages can only be purchased one key at a time" });
             }
             const pkg = packageList.find(item => item.code === line.product.providerPackageCode);
             let available = 0;

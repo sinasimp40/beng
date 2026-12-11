@@ -364,7 +364,7 @@ export function ProductTable({
                         )}
                         {product.fulfillmentProvider === "vietcod" && (
                           <Badge variant="outline" className={product.providerAvailable === 0 ? "text-amber-500 border-amber-500/30 text-[10px]" : "text-emerald-500 border-emerald-500/30 text-[10px]"}>
-                            {product.providerAvailable === 0 ? "Additional API unavailable" : "Additional API"}
+                            {product.providerAvailable === 0 ? "VietCod unavailable" : "VietCod"}
                           </Badge>
                         )}
                       </div>

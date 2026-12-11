@@ -34,7 +34,7 @@ class VietcodRequestError extends Error { constructor(message: string, readonly 
 
 async function getKey(): Promise<string> {
   const stored = await storage.getSetting(KEY_SETTING);
-  if (!stored) throw new Error("Additional reseller API key is not configured");
+  if (!stored) throw new Error("VietCod reseller API key is not configured");
   return decryptToken(stored);
 }
 function record(value: unknown): Record<string, unknown> {
@@ -52,7 +52,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Record<str
     ...init, redirect: "error",
     headers: {
       Authorization: "Bearer " + key, Accept: "application/json",
-      "User-Agent": "BuyBit-Additional-Reseller/1.0",
+      "User-Agent": "BuyBit-VietCod-Reseller/1.0",
       ...(init.body ? { "Content-Type": "application/json" } : {}), ...(init.headers || {}),
     },
     signal: init.signal || AbortSignal.timeout(15000),
@@ -289,19 +289,19 @@ export async function forwardVietcodApi(path: string, init: RequestInit = {}) {
   return fetch(GATEWAY_URL + safeVietcodPath(path), { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
 }
 export async function forwardVietcodAnthropicApi(path: string, init: RequestInit = {}) {
-  const value = safeVietcodPath(path); const upstreamPath = value.startsWith("/v1/") || value === "/v1" ? value : "/v1" + value;
-  return fetch(GATEWAY_ORIGIN + upstreamPath, { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
+  const value = safeVietcodPath(path);
+  return fetch(GATEWAY_ORIGIN + value, { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
 }
 export async function getVietcodGatewayStatus(): Promise<{ status: "operational" | "degraded" | "down" | "unconfigured"; message: string; configured: boolean }> {
-  if (!await vietcodConfigured()) return { status: "unconfigured", message: "Additional API gateway is not configured", configured: false };
+  if (!await vietcodConfigured()) return { status: "unconfigured", message: "Unlimited AI API is not configured", configured: false };
   try {
     const response = await fetch(GATEWAY_URL + "/models", { headers: { Accept: "application/json", "User-Agent": "BuyBit-Status-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(5000) });
     const body = await response.json().catch(() => null);
-    if (response.status === 429) return { status: "degraded", message: "Additional API gateway is rate-limited", configured: true };
-    if (response.status >= 500 || response.status === 404) return { status: "down", message: "Additional API gateway is unavailable", configured: true };
-    if (response.status === 401 || response.ok && body !== null) return { status: "operational", message: "Additional API gateway is reachable", configured: true };
-    if (response.status === 403) return { status: "degraded", message: "Additional API gateway is protected or temporarily restricted", configured: true };
-    return { status: "degraded", message: "Additional API gateway returned an unexpected response", configured: true };
-  } catch { return { status: "down", message: "Additional API gateway is unreachable or timed out", configured: true }; }
+    if (response.status === 429) return { status: "degraded", message: "Unlimited AI API is rate-limited", configured: true };
+    if (response.status >= 500 || response.status === 404) return { status: "down", message: "Unlimited AI API is unavailable", configured: true };
+    if (response.status === 401 || response.ok && body !== null) return { status: "operational", message: "Unlimited AI API is reachable", configured: true };
+    if (response.status === 403) return { status: "degraded", message: "Unlimited AI API is temporarily restricted", configured: true };
+    return { status: "degraded", message: "Unlimited AI API returned an unexpected response", configured: true };
+  } catch { return { status: "down", message: "Unlimited AI API is unreachable or timed out", configured: true }; }
 }
 export function newVietcodIdempotencyKey() { return "store-" + randomUUID(); }

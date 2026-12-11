@@ -5,8 +5,9 @@ import { describe, it } from "node:test";
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
 const { buildVietcodOrderPayload, normalizeVietcodCatalog, normalizeVietcodUsage, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
+const { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, vietcodBaseUrls } = await import("../shared/vietcod-access");
 
-describe("additional reseller catalog and order helpers", () => {
+describe("VietCod catalog and order helpers", () => {
   it("normalizes nested packages and preserves models, duration, and upstream availability", () => {
     const packages = normalizeVietcodCatalog({ products: [{
       product_id: "cg-api-key-codex", product_name_en: "Codex API", product_type: "Codex",
@@ -55,5 +56,28 @@ describe("additional reseller catalog and order helpers", () => {
     for (const path of ["//evil.test/path", "/../admin", "/%2e%2e/admin", "/a%2fb", "/a\\b"]) {
       assert.throws(() => safeVietcodPath(path), path);
     }
+  });
+
+  it("uses separate BuyBit OpenAI and Anthropic gateway paths", () => {
+    assert.deepEqual(vietcodBaseUrls("https://buybit.cloud/"), {
+      openAi: "https://buybit.cloud/vietcod/v1",
+      anthropic: "https://buybit.cloud/vietcod/anthropic",
+    });
+  });
+
+  it("generates Claude setup with key-specific models and discovery enabled for Desktop", () => {
+    const settings = JSON.parse(buildVietcodClaudeCodeSettings({
+      baseUrl: "https://buybit.cloud/vietcod/anthropic", apiKey: "sk-vietcod-key",
+      opus: "Claude-Opus", sonnet: "Claude-Sonnet", haiku: "Claude-Fable",
+    }));
+    assert.equal(settings.env.ANTHROPIC_BASE_URL, "https://buybit.cloud/vietcod/anthropic");
+    assert.equal(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "Claude-Opus");
+    assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "Claude-Sonnet");
+    assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "Claude-Fable");
+
+    const desktop = JSON.parse(buildVietcodClaudeDesktopConfig("https://buybit.cloud/vietcod/anthropic", "sk-vietcod-key"));
+    assert.equal(desktop.inference.baseUrl, "https://buybit.cloud/vietcod/anthropic");
+    assert.equal(desktop.inference.credential.apiKey, "sk-vietcod-key");
+    assert.equal(desktop.models.discoveryEnabled, true);
   });
 });

@@ -51,7 +51,7 @@ const adminTabs = [
   { value: "marketing", label: "Mail marketing", icon: Megaphone },
   { value: "settings", label: "Settings", icon: Settings },
   { value: "mirai", label: "Mirai", icon: Bot },
-  { value: "vietcod", label: "Additional API", icon: Bot },
+  { value: "vietcod", label: "VietCod", icon: Bot },
   { value: "theme", label: "Theme", icon: Palette },
   { value: "social", label: "Social", icon: MessageCircle },
   { value: "database", label: "Database", icon: Database },
