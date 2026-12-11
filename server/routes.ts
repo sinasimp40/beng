@@ -17,7 +17,7 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, getMiraiPackagesForAccessCatalog, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct, publicMiraiPackageMetadata } from "./mirai";
-import { checkVietcodKey, clearVietcodApiKey, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, getVietcodOrder, isManagedProviderProduct, isVietcodProduct, newVietcodIdempotencyKey, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName } from "./vietcod";
+import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, isManagedProviderProduct, isVietcodProduct, newVietcodIdempotencyKey, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
@@ -239,17 +239,10 @@ function rewriteInstaller(text: string, origin: string): string {
     .replaceAll("https://api.miraiapi.com", origin);
 }
 
-function buybitGatewayOrigin(): string {
-  const configured = process.env.PUBLIC_APP_ORIGIN?.trim();
-  return configured && /^https?:\/\/[^\s/?#]+$/i.test(configured)
-    ? configured.replace(/\/+$/, "")
-    : "https://buybit.cloud";
-}
-
 function formatVietcodDelivery(credentials: { apiKey: string; models: string[]; expiresAt?: string | number }): string {
   const modelLines = credentials.models.length ? credentials.models.join(", ") : "Provider-defined models";
   const origin = buybitGatewayOrigin();
-  return [
+  return vietcodDeliveryText(credentials.apiKey); /*
     "API ACCESS CREDENTIALS",
     "━━━━━━━━━━━━━━━━━━━━━",
     `API key: ${credentials.apiKey}`,
@@ -258,7 +251,7 @@ function formatVietcodDelivery(credentials: { apiKey: string; models: string[]; 
     credentials.expiresAt ? `Expires: ${credentials.expiresAt}` : "",
     "",
     "Use this key with the BuyBit API gateway. Keep it private and configure your preferred app from the Developer Access page.",
-  ].filter(Boolean).join("\n");
+  ].filter(Boolean).join("\n"); */
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -718,14 +711,22 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
            if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
           if (!["completed", "fulfilled", "success"].includes(result.status.toLowerCase())) throw new Error("Provider order was not fulfilled");
           if (!result.credentials?.apiKey) throw new Error("Provider returned no API key");
-          const delivery = formatVietcodDelivery({ apiKey: result.credentials.apiKey, models: result.credentials.models, expiresAt: result.expiresAt });
+          const [productId, packageId] = (product.providerPackageCode || "").split("::", 2);
+          const setup = deriveVietcodSetupProfile({
+            productId: result.setup?.productId || productId,
+            packageId: result.setup?.packageId || packageId,
+            productName: result.setup?.productName || product.name,
+            models: result.credentials.models.length ? result.credentials.models : result.setup?.models,
+            endpoint: result.credentials.endpoint || result.setup?.endpoint,
+          });
+          const delivery = vietcodDeliveryText(result.credentials.apiKey);
           await storage.updateOrderItem(item.id, {
             fulfilledStock: delivery,
             fulfillmentStatus: "claimed",
             providerOrderNo: result.orderNo || null,
             providerApiKey: encryptToken(result.credentials.apiKey),
             providerApiKeyHash: vietcodKeyHash(result.credentials.apiKey),
-            providerModels: JSON.stringify(result.credentials.models),
+            providerModels: JSON.stringify(setup),
           });
           try {
             await addVietcodActivity("issued", result.credentials.apiKey, {
@@ -2801,14 +2802,24 @@ export async function registerRoutes(
     res.status(204).send();
   });
 
-  async function resolveVietcodOrderNo(apiKey: string): Promise<string> {
+  async function resolveVietcodAccess(apiKey: string): Promise<{ orderNo: string; setup?: VietcodSetupProfile }> {
     const hash = vietcodKeyHash(apiKey);
-    const [item] = await db.select({ orderNo: orderItems.providerOrderNo })
+    const [item] = await db.select({ orderNo: orderItems.providerOrderNo, providerModels: orderItems.providerModels })
       .from(orderItems)
       .where(and(eq(orderItems.providerApiKeyHash, hash), eq(orderItems.fulfillmentStatus, "claimed")))
       .limit(1);
     if (!item?.orderNo) throw new CreditAccessError("This API key was not issued by this store or cannot be checked yet.", 400);
-    return item.orderNo;
+    return { orderNo: item.orderNo, setup: parseVietcodSetupProfile(item.providerModels) };
+  }
+
+  async function resolveVietcodOrderNo(apiKey: string): Promise<string> {
+    return (await resolveVietcodAccess(apiKey)).orderNo;
+  }
+
+  async function checkVietcodAccessKey(apiKey: string): Promise<Record<string, unknown>> {
+    let setup: VietcodSetupProfile | undefined;
+    try { setup = (await resolveVietcodAccess(apiKey)).setup; } catch {}
+    return checkVietcodKey(apiKey, setup);
   }
 
   const looksLikeVietcodKey = (apiKey: string) => /^sk-[a-z0-9]+-redge0-[A-Za-z0-9_-]+$/i.test(apiKey.trim());
@@ -2944,7 +2955,7 @@ export async function registerRoutes(
       }
       if (input.provider === "vietcod") {
         if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
-        const usage = await checkVietcodKey(input.apiKey);
+        const usage = await checkVietcodAccessKey(input.apiKey);
         const items = Array.isArray(usage.items) ? usage.items : Array.isArray(usage.history) ? usage.history : [];
         return res.json({ items, total_pages: 1 });
       }
@@ -2968,7 +2979,7 @@ export async function registerRoutes(
       }
       if (input.provider === "vietcod") {
         if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
-        return res.json(await checkVietcodKey(input.apiKey));
+        return res.json(await checkVietcodAccessKey(input.apiKey));
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
       const upstream = await proxyPublicApi("/usage/refresh", { method: "POST", headers: { Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) } });
@@ -2984,7 +2995,7 @@ export async function registerRoutes(
       const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body);
       if (input.provider === "vietcod") {
         if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
-        const usage = await checkVietcodKey(input.apiKey);
+        const usage = await checkVietcodAccessKey(input.apiKey);
         try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
         return res.json(usage);
       }
@@ -2993,7 +3004,7 @@ export async function registerRoutes(
       // gateways and makes provider detection deterministic.
       if (!input.provider) {
         if (looksLikeVietcodKey(input.apiKey)) {
-          const usage = await checkVietcodKey(input.apiKey);
+          const usage = await checkVietcodAccessKey(input.apiKey);
           try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
           return res.json(usage);
         }
@@ -3057,9 +3068,6 @@ export async function registerRoutes(
       if (lockedVietcod && !vietcodKey) {
         return res.status(401).json({ error: "Enter a valid VietCod API key." });
       }
-      if (lockedVietcod && !vietcodKey) {
-        return res.status(401).json({ error: "Enter a valid VietCod API key." });
-      }
       if (vietcodKey) {
         try {
           await resolveVietcodOrderNo(apiKey);
@@ -3068,9 +3076,6 @@ export async function registerRoutes(
         }
       }
       const vietcodUpstream = lockedVietcod ? upstreamRequest : fallbacks[fallbacks.length - 1];
-      if (lockedVietcod && !vietcodUpstream) {
-        return res.status(404).json({ error: "VietCod gateway route is unavailable." });
-      }
       if (lockedVietcod && !vietcodUpstream) {
         return res.status(404).json({ error: "VietCod gateway route is unavailable." });
       }

@@ -4,7 +4,7 @@ import { accessTimestamp, type CreditCatalog } from "@shared/credit-access";
 import { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, vietcodBaseUrls } from "@shared/vietcod-access";
 import { CreditAccessSetup } from "@/components/credit-access-setup";
 import { CreditModelCatalog } from "@/components/credit-model-catalog";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Header } from "@/components/header";
 import { ParticleBackground } from "@/components/particle-background";
@@ -26,10 +26,12 @@ type Catalog = { code: string; group?: string; name: string; quotaTokens?: numbe
 type CatalogModel = { id: string; ratio: number; active: boolean | null; groups: string[]; [key: string]: unknown };
 type ModelCatalogResponse = { models: CatalogModel[]; plans: Catalog[]; businessDay?: string | null; stale?: boolean; fetchedAt?: string | null };
 type ModelGroup = "claude" | "gpt" | "tau" | "full";
-type Usage = { quota_total?: number; quota_remaining?: number; requests_24h?: number; error_rate_24h?: number; success_rate_24h?: number; expires_at?: number | string; provider?: AccessProvider; family?: string; plan?: string; state?: string; limit_usd?: number; used_usd?: number; stats24h?: { ok?: number; err?: number; tokens?: number; usd?: number }; [key: string]: unknown };
+type VietcodProtocol = "responses" | "messages" | "chat-completions" | "videos" | "images" | "unknown";
+type VietcodSetup = { protocol?: VietcodProtocol; endpoint?: string; models?: string[] };
+type Usage = { quota_total?: number; quota_remaining?: number; requests_24h?: number; error_rate_24h?: number; success_rate_24h?: number; expires_at?: number | string; provider?: AccessProvider; family?: string; plan?: string; state?: string; limit_usd?: number; used_usd?: number; setup?: VietcodSetup; stats24h?: { ok?: number; err?: number; tokens?: number; usd?: number }; [key: string]: unknown };
 type HistoryItem = { cost_usd?: number; cache_write_tokens?: number; cache_read_tokens?: number; created_at?: number | string; model?: string; status?: string; error_code?: string; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; quota?: number };
 type HistoryResponse = { items?: HistoryItem[]; total_pages?: number };
-type SetupApp = "vietcode" | "claude-code" | "claude-desktop" | "codex" | "codex-app" | "openclaw" | "opencode" | "hermes" | "roo-code";
+type SetupApp = "vietcode" | "claude-code" | "claude-desktop" | "codex" | "codex-app" | "openclaw" | "opencode" | "hermes" | "roo-code" | "api";
 type SetupConfig = { label: string; description: string; installer: boolean; defaultModel?: string; multi?: boolean; claudeSlots?: boolean; telegram?: boolean };
 const SETUP_APPS: Record<SetupApp, SetupConfig> = {
   vietcode: { label: "VietCode CLI", description: "Automatic setup", installer: true },
@@ -41,7 +43,43 @@ const SETUP_APPS: Record<SetupApp, SetupConfig> = {
   opencode: { label: "OpenCode", description: "OpenAI-compatible provider", installer: true, defaultModel: "gpt-5.6-luna" },
   hermes: { label: "Hermes Agent", description: "Agent with optional Telegram", installer: true, defaultModel: "gpt-5.6-luna", telegram: true },
   "roo-code": { label: "Roo Code / Cline", description: "VS Code manual setup", installer: false, defaultModel: "gpt-5.6-luna" },
+  api: { label: "API request / cURL", description: "Endpoint and exact model guide", installer: false },
 };
+
+const VIETCOD_APPS_BY_PROTOCOL: Record<VietcodProtocol, SetupApp[]> = {
+  responses: ["codex", "codex-app", "api"],
+  messages: ["claude-code", "claude-desktop", "api"],
+  "chat-completions": ["opencode", "openclaw", "hermes", "roo-code", "api"],
+  videos: ["api"],
+  images: ["api"],
+  unknown: ["api"],
+};
+
+function vietcodEndpointUrl(origin: string, protocol: VietcodProtocol | undefined, endpoint: string | undefined): string {
+  const site = new URL(origin).origin;
+  const path = endpoint && endpoint.startsWith("/") && !endpoint.includes("..") ? endpoint : protocol === "messages" ? "/v1/messages" : "/v1";
+  return protocol === "messages" ? `${site}/vietcod/anthropic${path}` : `${site}/vietcod${path}`;
+}
+
+function buildVietcodApiGuide(input: { origin: string; protocol: VietcodProtocol | undefined; endpoint?: string; apiKey: string; model: string; models: string[] }): string {
+  const endpoint = vietcodEndpointUrl(input.origin, input.protocol, input.endpoint);
+  const modelList = input.models.length ? input.models.join(", ") : "Provider-defined model";
+  if (!input.protocol || input.protocol === "unknown") {
+    return `Protocol: unavailable\nEndpoint: ${endpoint}\nAPI key: ${input.apiKey}\n\nThe provider did not return a verified protocol for this key. Do not use a Codex Responses or Claude Messages configuration until the provider metadata is available.`;
+  }
+  if (input.protocol === "videos" || input.protocol === "images") {
+    return `Protocol: ${input.protocol}\nMethod: POST\nEndpoint: ${endpoint}\nAuthorization: Bearer ${input.apiKey}\nContent-Type: application/json\nModel ID: ${input.model}\n\nAllowed model IDs: ${modelList}\n\nUse the request body documented for this VietCod ${input.protocol} product. The endpoint and model above are the values detected from the purchased product.`;
+  }
+  const body = input.protocol === "messages"
+    ? JSON.stringify({ model: input.model, max_tokens: 1024, messages: [{ role: "user", content: "Hello from BuyBit" }] }, null, 2)
+    : input.protocol === "responses"
+      ? JSON.stringify({ model: input.model, input: "Hello from BuyBit" }, null, 2)
+      : JSON.stringify({ model: input.model, messages: [{ role: "user", content: "Hello from BuyBit" }] }, null, 2);
+  const headers = input.protocol === "messages"
+    ? `x-api-key: ${input.apiKey}\nanthropic-version: 2023-06-01\nContent-Type: application/json`
+    : `Authorization: Bearer ${input.apiKey}\nContent-Type: application/json`;
+  return `Protocol: ${input.protocol}\nMethod: POST\nEndpoint: ${endpoint}\n${headers}\n\n${body}\n\nAllowed model IDs: ${modelList}`;
+}
 
 const tokens = (n?: number) => n === undefined || n === null ? "-" : n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n.toLocaleString();
 const duration = (n?: number) => !n ? "-" : n >= 86400 ? `${Math.round(n / 86400)} days` : `${Math.round(n / 3600)} hours`;
@@ -130,8 +168,8 @@ export default function RedeemCodePage() {
   const { data: subCatalog, isLoading: subCatalogLoading, isError: subCatalogError } = useQuery<CreditCatalog>({ queryKey: ["/api/access/sub/catalog"], retry: 1, refetchInterval: 30_000, refetchOnWindowFocus: true });
   const primaryModels = useMemo(() => [...new Set([...catalog.flatMap(item => item.models), ...(modelCatalog?.models || []).map(item => item.id)])], [catalog, modelCatalog]);
   const subModels = useMemo(() => Object.values(subCatalog?.models || {}).flat().map(model => model.id), [subCatalog]);
-  const providerModels = usage?.provider === "vietcod" && Array.isArray(usage.models)
-    ? (usage.models as unknown[]).filter((model): model is string => typeof model === "string")
+  const providerModels = usage?.provider === "vietcod"
+    ? (Array.isArray(usage.models) ? usage.models : usage.setup?.models || []).filter((model): model is string => typeof model === "string")
     : [];
   const allModels = usage?.provider === "vietcod" ? providerModels : primaryModels;
   const usedModels = useMemo(() => [...new Set(history.map(item => item.model).filter((model): model is string => Boolean(model)))], [history]);
@@ -144,14 +182,25 @@ export default function RedeemCodePage() {
   const filteredHistory = useMemo(() => history.filter(item => (historyFilter === "all" || (historyFilter === "error") === (item.status === "error")) && (!modelFilter || item.model === modelFilter)), [history, historyFilter, modelFilter]);
   const historyPages = Math.max(1, Math.ceil(filteredHistory.length / historyPageSize));
   const visibleHistory = useMemo(() => filteredHistory.slice((Math.min(historyPage, historyPages) - 1) * historyPageSize, Math.min(historyPage, historyPages) * historyPageSize), [filteredHistory, historyPage, historyPages]);
-  const setupMetaBase = SETUP_APPS[setupApp as SetupApp];
+  const vietcodProtocol = isVietcod ? usage?.setup?.protocol || "unknown" : undefined;
+  const availableSetupApps = useMemo<SetupApp[]>(() => {
+    if (!isVietcod) return (Object.keys(SETUP_APPS) as SetupApp[]).filter(id => id !== "api");
+    return VIETCOD_APPS_BY_PROTOCOL[vietcodProtocol || "unknown"];
+  }, [isVietcod, vietcodProtocol]);
+  useEffect(() => {
+    if (isVietcod && !availableSetupApps.includes(setupApp)) setSetupApp(availableSetupApps[0] || "api");
+  }, [availableSetupApps, isVietcod, setupApp]);
+  const setupMetaBase = SETUP_APPS[setupApp] || SETUP_APPS.api;
   // Store-issued VietCod keys must never invoke an upstream installer. They
   // use the BuyBit gateway configuration generated below.
   const setupMeta = isVietcod ? { ...setupMetaBase, installer: false } : setupMetaBase;
   const vietcodClaudeCode = isVietcod && setupApp === "claude-code";
   const claudeImport = setupApp === "claude-desktop" || setupApp === "claude-code" && !isVietcod;
+  const vietcodRequestUrl = isVietcod ? vietcodEndpointUrl(publicOrigin, vietcodProtocol, usage?.setup?.endpoint) : openAiBaseUrl;
   const setupConfigNote = vietcodClaudeCode ? "Save this JSON as ~/.claude/settings.json for Claude Code CLI. It uses the allowed Claude models reported for this API key and the BuyBit gateway URL."
     : isVietcod && setupApp === "claude-desktop" ? "Import this JSON in Claude Desktop's Configure Third-Party Inference screen. It uses the dedicated BuyBit gateway route for this API key and enables model discovery."
+    : isVietcod && setupApp === "api" ? "Use the exact endpoint, protocol, and model reported for this purchased VietCod product. The guide never substitutes a Responses configuration for a chat, video, or image product."
+    : isVietcod && vietcodProtocol === "unknown" ? "The provider did not return enough metadata to select a protocol. Treat this as an API-only setup and do not guess a model or wire format."
     : claudeImport ? `Download this JSON and use Import configuration under Configure Third-Party Inference in Claude Desktop. Test the connection and apply your changes. Model discovery is enabled.${setupApp === "claude-code" ? " The CLI installer above writes the separate Claude Code settings and model mappings automatically." : ""}`
     : setupApp === "codex" || setupApp === "codex-app" ? "Codex uses TOML, not JSON. Save this as ~/.codex/config.toml or use the generated installer; do not use a JSON import dialog."
     : setupApp === "roo-code" ? "Roo Code and Cline use their own extension settings. Enter these values manually; do not import this as a JSON settings file."
@@ -186,6 +235,8 @@ const setupConfig = useMemo(() => {
         ? buildVietcodClaudeCodeSettings({ baseUrl: anthropicBaseUrl, apiKey, opus, sonnet, haiku })
         : setupApp === "claude-desktop"
         ? buildVietcodClaudeDesktopConfig(anthropicBaseUrl, apiKey)
+        : setupApp === "api"
+          ? buildVietcodApiGuide({ origin: publicOrigin, protocol: vietcodProtocol, endpoint: usage?.setup?.endpoint, apiKey, model, models: allModels })
         : setupApp === "codex" || setupApp === "codex-app"
           ? `# ~/.codex/config.toml\nmodel = "${model}"\nmodel_provider = "buybit"\n\n[model_providers.buybit]\nname = "BuyBit API"\nbase_url = "${openAiBaseUrl}"\nwire_api = "responses"\nexperimental_bearer_token = "${apiKey}"\n\n# Available models: ${allModels.join(", ")}`
           : `API Provider: BuyBit OpenAI Compatible\nBase URL: ${openAiBaseUrl}\nAPI Key: ${apiKey}\nModel ID: ${model}\n\nAvailable models:\n${allModels.join("\n")}`
@@ -196,7 +247,7 @@ const setupConfig = useMemo(() => {
       : setupApp === "hermes" ? `# ~/.hermes/config.yaml\nmodel:\n  provider: custom\n  base_url: ${openAiBaseUrl}\n  model: ${model}\n\n# ~/.hermes/.env\nOPENAI_API_KEY=${apiKey}`
       : `API Provider: OpenAI Compatible\nBase URL: ${openAiBaseUrl}\nAPI Key:  ${apiKey}\nModel ID: ${model}`;
     return { commands, config };
-  }, [setupApp, setupKey, setupModel, setupSmall, setupMedium, setupLarge, setupOpus, setupSonnet, setupHaiku, setupTelegramToken, setupTelegramUser, setupMeta, setupProvider, isVietcod, model, small, medium, large, opus, sonnet, haiku, allModels, publicOrigin, openAiBaseUrl, anthropicBaseUrl]);
+  }, [setupApp, setupKey, setupModel, setupSmall, setupMedium, setupLarge, setupOpus, setupSonnet, setupHaiku, setupTelegramToken, setupTelegramUser, setupMeta, setupProvider, isVietcod, model, small, medium, large, opus, sonnet, haiku, allModels, publicOrigin, openAiBaseUrl, anthropicBaseUrl, vietcodProtocol, vietcodRequestUrl, usage?.setup?.endpoint]);
   const call = async <T,>(url: string, body: unknown = {}) => { const response = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || "Request failed"); return data as T; };
   const loadHistory = async (apiKey = checkedApiKey, provider: AccessProvider = checkedProvider) => { if (!apiKey && provider === "sub") { setHistory([]); return; } const items: HistoryItem[] = []; let page = 1; let totalPages = 1; do { const data = await call<HistoryResponse>("/api/access/history", { apiKey, provider, page, pageSize: 50 }); items.push(...(data.items || [])); totalPages = Math.max(1, Number(data.total_pages || 1)); page += 1; } while (page <= totalPages && page <= 40); setHistory(items); };
   const previewMutation = useMutation({ mutationFn: () => call<Preview>("/api/access/preview", { code }), onSuccess: data => { setPreview(data); setResult(null); setResultAction(null); setExistingKey(""); setRedeemMode("create"); setSetupContext({ provider: data.provider || "primary", family: data.family, key: "" }); setSetupKey(""); }, onError: (e: Error) => { setPreview(null); setResult(null); setResultAction(null); setSetupContext(null); toast({ title: "Code unavailable", description: e.message, variant: "destructive" }); } });

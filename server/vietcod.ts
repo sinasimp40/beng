@@ -10,6 +10,21 @@ const GATEWAY_URL = GATEWAY_ORIGIN + "/v1";
 const KEY_SETTING = "vietcod_reseller_api_key";
 const SEP = "::";
 
+export type VietcodProtocol = "responses" | "messages" | "chat-completions" | "videos" | "images" | "unknown";
+
+// These are the product/endpoint combinations verified through VietCod's
+// sandbox order response. They are used only as a compatibility fallback when
+// an older order did not persist the endpoint returned by VietCod.
+const VERIFIED_PRODUCT_PROTOCOLS: Record<string, { endpoint: string; protocol: VietcodProtocol }> = {
+  "vietcod-api-bear-pack": { endpoint: "/v1/chat/completions", protocol: "chat-completions" },
+  "cg-claude-opus-48": { endpoint: "/v1/messages", protocol: "messages" },
+  "cg-api-key-codex": { endpoint: "/v1/responses", protocol: "responses" },
+  "cg-api-key-video-muse": { endpoint: "/v1/videos/generations", protocol: "videos" },
+  "cg-api-key-image-studio": { endpoint: "/v1/images/generations", protocol: "images" },
+  "cg-api-key-deepseek": { endpoint: "/v1/chat/completions", protocol: "chat-completions" },
+  "hotro-api-gemini-flash-3-8": { endpoint: "/v1/chat/completions", protocol: "chat-completions" },
+};
+
 export interface VietcodPackage {
   code: string; productId: string; packageId?: string; name: string; productName?: string;
   description?: string; group?: string; priceVnd: number; priceUsd?: number; models: string[];
@@ -22,9 +37,13 @@ export interface VietcodCredentials {
   apiKey: string; baseUrl?: string; endpoint?: string; models: string[];
   deliveryTabs: { id?: string; title?: string; content?: string }[];
 }
+export interface VietcodSetupProfile {
+  productId?: string; packageId?: string; productName?: string;
+  models: string[]; endpoint?: string; protocol: VietcodProtocol;
+}
 export interface VietcodOrderResult {
   status: string; orderNo?: string; credentials?: VietcodCredentials; expiresAt?: string | number;
-  isSandbox: boolean; raw: Record<string, unknown>;
+  setup?: VietcodSetupProfile; isSandbox: boolean; raw: Record<string, unknown>;
 }
 export interface VietcodQuote {
   productId: string; packageId?: string; priceVnd?: number; priceUsd?: number;
@@ -90,6 +109,102 @@ function modelsFrom(...values: unknown[]): string[] {
     }
   }
   return [...result];
+}
+
+function endpointPath(value?: string): string | undefined {
+  if (!value) return undefined;
+  let path: string | undefined;
+  try {
+    const parsed = new URL(value);
+    path = parsed.pathname || undefined;
+  } catch {
+    path = value.trim().split("?", 1)[0];
+  }
+  return path && /^\/v1\/(?:responses|messages|chat\/completions|videos\/generations|images\/generations)$/i.test(path)
+    ? path
+    : undefined;
+}
+
+function protocolFromEndpoint(endpoint?: string): VietcodProtocol | undefined {
+  const path = endpointPath(endpoint)?.toLowerCase();
+  if (!path) return undefined;
+  if (path.endsWith("/responses")) return "responses";
+  if (path.endsWith("/messages")) return "messages";
+  if (path.endsWith("/chat/completions")) return "chat-completions";
+  if (path.endsWith("/videos/generations")) return "videos";
+  if (path.endsWith("/images/generations")) return "images";
+  return undefined;
+}
+
+function protocolFromModels(models: string[]): { endpoint: string; protocol: VietcodProtocol } | undefined {
+  const values = new Set(models.map(model => model.toLowerCase()));
+  if (values.has("codex-6")) return VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-codex"];
+  if (values.has("muse-video")) return VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-video-muse"];
+  if (values.has("muse-image")) return VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-image-studio"];
+  if (values.has("deepseek-v4.1")) return VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-deepseek"];
+  if (values.has("gemini-3.8-flash-high") || values.has("gemini-3.8-flash-medium") || values.has("gemini-3.8-flash-low")) {
+    return VERIFIED_PRODUCT_PROTOCOLS["hotro-api-gemini-flash-3-8"];
+  }
+  if (values.has("claude-fable") && values.has("claude-opus") && values.has("claude-sonnet")) {
+    return VERIFIED_PRODUCT_PROTOCOLS["cg-claude-opus-48"];
+  }
+  if (values.has("gpt-6.2-sol") && values.has("claude-fable-5-2") && values.has("gemini-4-neon")) {
+    return VERIFIED_PRODUCT_PROTOCOLS["vietcod-api-bear-pack"];
+  }
+  return undefined;
+}
+
+export function deriveVietcodSetupProfile(input: {
+  productId?: string; packageId?: string; productName?: string;
+  models?: unknown; endpoint?: string;
+}): VietcodSetupProfile {
+  const models = modelsFrom(input.models);
+  const known = (input.productId && VERIFIED_PRODUCT_PROTOCOLS[input.productId]) || protocolFromModels(models);
+  const endpoint = endpointPath(input.endpoint) || known?.endpoint;
+  const protocol = protocolFromEndpoint(endpoint) || known?.protocol || "unknown";
+  return {
+    ...(input.productId ? { productId: input.productId } : {}),
+    ...(input.packageId ? { packageId: input.packageId } : {}),
+    ...(input.productName ? { productName: input.productName } : {}),
+    models,
+    ...(endpoint ? { endpoint } : {}),
+    protocol,
+  };
+}
+
+export function parseVietcodSetupProfile(raw?: string | null): VietcodSetupProfile | undefined {
+  if (!raw) return undefined;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (Array.isArray(value)) return deriveVietcodSetupProfile({ models: value });
+    if (!value || typeof value !== "object") return undefined;
+    const source = value as Record<string, unknown>;
+    return deriveVietcodSetupProfile({
+      productId: typeof source.productId === "string" ? source.productId : undefined,
+      packageId: typeof source.packageId === "string" ? source.packageId : undefined,
+      productName: typeof source.productName === "string" ? source.productName : undefined,
+      models: source.models,
+      endpoint: typeof source.endpoint === "string" ? source.endpoint : undefined,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export function vietcodPublicSetup(profile: VietcodSetupProfile | undefined, liveModels: string[] = []): {
+  models: string[]; endpoint?: string; protocol: VietcodProtocol;
+} | undefined {
+  if (!profile && !liveModels.length) return undefined;
+  const derived = profile || deriveVietcodSetupProfile({ models: liveModels });
+  // A purchased order's model list is the exact product contract. The live
+  // usage service can expose aliases or a partial allow-list, so it must not
+  // overwrite the product-specific Quick Setup mapping.
+  const models = derived.models.length ? derived.models : liveModels;
+  return {
+    models,
+    ...(derived.endpoint ? { endpoint: derived.endpoint } : {}),
+    protocol: derived.protocol,
+  };
 }
 function encodeCode(productId: string, packageId?: string, custom?: { period?: string; dailyVnd?: number }): string {
   if (packageId) return productId + SEP + packageId;
@@ -215,23 +330,30 @@ export async function quoteVietcodPackage(params: { packageCode: string; quantit
 }
 export async function purchaseVietcodPackage(params: { externalOrderId: string; packageCode: string; quantity: number; idempotencyKey: string }): Promise<VietcodOrderResult> {
   const response = await request("/orders", { method: "POST", body: JSON.stringify(buildVietcodOrderPayload(params.packageCode, params.quantity, params.externalOrderId)), headers: { "Idempotency-Key": params.idempotencyKey } });
-  return normalizeOrder(response);
+  return normalizeVietcodOrder(response);
 }
-export async function getVietcodOrder(orderNo: string): Promise<VietcodOrderResult> { return normalizeOrder(await request("/orders/" + encodeURIComponent(orderNo))); }
+export async function getVietcodOrder(orderNo: string): Promise<VietcodOrderResult> { return normalizeVietcodOrder(await request("/orders/" + encodeURIComponent(orderNo))); }
 export async function getVietcodOrderUsage(orderNo: string): Promise<Record<string, unknown>> { return await request("/orders/" + encodeURIComponent(orderNo) + "/usage"); }
-function normalizeOrder(body: Record<string, unknown>): VietcodOrderResult {
-  const order = record(body.order); const source = Object.keys(order).length ? order : body; const credentials = record(source.credentials);
+export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrderResult {
+  const root = unwrap(body); const order = record(root.order); const source = Object.keys(order).length ? order : root; const credentials = record(source.credentials);
   const tabs = Array.isArray(source.delivery_tabs) ? source.delivery_tabs : Array.isArray(source.deliveryTabs) ? source.deliveryTabs : [];
   const apiKey = stringFrom(credentials, ["api_key", "apiKey", "key"]);
+  const productId = stringFrom(source, ["product_id", "productId"]);
+  const packageId = stringFrom(source, ["package_id", "packageId"]);
+  const productName = stringFrom(source, ["product_name_en", "productName", "product_name"]);
+  const endpoint = stringFrom(credentials, ["endpoint"]) || stringFrom(source, ["endpoint"]);
+  const models = modelsFrom(credentials.models, credentials.model, source.models, source.allowed_models);
+  const setup = deriveVietcodSetupProfile({ productId, packageId, productName, models, endpoint });
   return {
     status: stringFrom(source, ["status", "order_status"]) || "pending",
-    orderNo: stringFrom(source, ["order_no", "orderNo", "id"]), expiresAt: source.expires_at as string | number | undefined,
-    isSandbox: source.is_sandbox === true || source.sandbox === true || body.sandbox === true,
+    orderNo: stringFrom(source, ["order_no", "orderNo", "id"]), expiresAt: source.expires_at as string | number | undefined ?? source.expiresAt as string | number | undefined,
+    isSandbox: source.is_sandbox === true || source.sandbox === true || root.sandbox === true,
     credentials: apiKey ? {
-      apiKey, baseUrl: stringFrom(credentials, ["base_url", "baseUrl"]), endpoint: stringFrom(credentials, ["endpoint"]),
-      models: modelsFrom(credentials.models, credentials.model),
+      apiKey, baseUrl: stringFrom(credentials, ["base_url", "baseUrl"]) || stringFrom(source, ["base_url", "baseUrl"]), endpoint,
+      models,
       deliveryTabs: tabs.map(tab => { const item = record(tab); return { id: stringFrom(item, ["id"]), title: stringFrom(item, ["title"]), content: stringFrom(item, ["content"]) }; }),
     } : undefined,
+    setup,
     raw: source,
   };
 }
@@ -245,23 +367,26 @@ function safeHistory(value: unknown): Record<string, unknown>[] {
     total_tokens: numberFrom(source, ["total_tokens", "totalTokens", "tokens"]), quota: numberFrom(source, ["quota", "cost", "cost_usd"]), cost_usd: numberFrom(source, ["cost", "cost_usd"]),
   }; });
 }
-export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: string): Record<string, unknown> {
+export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: string, storedSetup?: VietcodSetupProfile): Record<string, unknown> {
   const quota = record(data.quotaOverview);
   const items = safeHistory(data.recentRequests);
   const totalRequests = numberFrom(data, ["totalRequests"]);
   const totalQuota = numberFrom(quota, ["totalQuota"]);
   const totalUsed = numberFrom(quota, ["totalUsedTokens"]);
   const remaining = numberFrom(quota, ["remainingTokens"]);
+  const liveModels = Array.isArray(data.allowedModels) ? data.allowedModels.filter((value): value is string => typeof value === "string") : [];
+  const setup = vietcodPublicSetup(storedSetup, liveModels);
   return {
     provider: "vietcod", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
     plan: stringFrom(data, ["planName"]), expires_at: data.expiresAt,
     quota_total: totalQuota, quota_remaining: remaining, requests_24h: totalRequests,
-    models: Array.isArray(data.allowedModels) ? data.allowedModels.filter((value): value is string => typeof value === "string") : [],
+    models: liveModels.length ? liveModels : storedSetup?.models || [],
+    ...(setup ? { setup } : {}),
     items, key: apiKey.slice(0, 7) + "****" + apiKey.slice(-4),
     history_total_tokens: totalUsed, total_requests: totalRequests, customer_model: stringFrom(data, ["customerModel"]),
   };
 }
-export async function checkVietcodKey(apiKey: string): Promise<Record<string, unknown>> {
+export async function checkVietcodKey(apiKey: string, storedSetup?: VietcodSetupProfile): Promise<Record<string, unknown>> {
   const response = await fetch(USAGE_URL + "?key=" + encodeURIComponent(apiKey.trim()), {
     headers: { Accept: "application/json", "User-Agent": "BuyBit-Usage-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(10000),
   });
@@ -270,8 +395,13 @@ export async function checkVietcodKey(apiKey: string): Promise<Record<string, un
   if (!response.ok || body.success !== true || !Object.keys(data).length) {
     throw new Error(typeof body.error === "string" ? body.error : "This API key could not be checked by the usage service.");
   }
-  return normalizeVietcodUsage(data, apiKey);
+  return normalizeVietcodUsage(data, apiKey, storedSetup);
 }
+
+// Customer delivery deliberately contains only the credential. Models,
+// endpoint compatibility, and expiry stay in the protected order metadata and
+// are used by the BuyBit Quick Setup flow after the key is checked.
+export function vietcodDeliveryText(apiKey: string): string { return apiKey.trim(); }
 export function buildVietcodOrderPayload(packageCode: string, quantity: number, externalRef: string): Record<string, unknown> {
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) throw new Error("Invalid package quantity");
   if (!externalRef.trim() || externalRef.length > 200) throw new Error("Invalid external reference");
