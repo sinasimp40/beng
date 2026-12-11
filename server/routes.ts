@@ -729,7 +729,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
           });
           try {
             await addVietcodActivity("issued", result.credentials.apiKey, {
-              actorEmail: order.email,
+              actorEmail: order.email ?? undefined,
               actorUserId: order.userId ?? undefined,
               guest: !order.userId,
             });
