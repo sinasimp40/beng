@@ -37,6 +37,7 @@ import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { AdminPagination } from "@/components/admin/admin-pagination";
 import { naturalProductNameCompare } from "@shared/product-sort";
+import { matchesAdminProductFilters } from "@shared/product-filter";
 
 interface ProductTableProps {
   products: ProductWithVariants[];
@@ -85,24 +86,15 @@ export function ProductTable({
   const pageSize = 10;
   const { toast } = useToast();
 
+  const filtersActive = Boolean(searchQuery.trim()) || categoryFilter !== "all" || statusFilter !== "all" || hotFilter !== "all";
+
   const filteredProducts = (() => {
-    const filtered = products.filter((product) => {
-      const matchesSearch = searchQuery === "" || 
-        product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.description.toLowerCase().includes(searchQuery.toLowerCase());
-      
-      const matchesCategory = categoryFilter === "all" || product.category === categoryFilter;
-      
-      const matchesStatus = statusFilter === "all" || 
-        (statusFilter === "enabled" && product.enabled === 1) ||
-        (statusFilter === "disabled" && product.enabled === 0);
-      
-      const matchesHot = hotFilter === "all" ||
-        (hotFilter === "hot" && product.isHot === 1) ||
-        (hotFilter === "not_hot" && product.isHot === 0);
-      
-      return matchesSearch && matchesCategory && matchesStatus && matchesHot;
-    });
+    const filtered = products.filter(product => matchesAdminProductFilters(product, {
+      searchQuery,
+      category: categoryFilter,
+      status: statusFilter,
+      hot: hotFilter,
+    }));
 
     const parents = filtered.filter(p => !p.parentId).sort((a, b) => {
       const nameOrder = naturalProductNameCompare(a.name, b.name);
@@ -190,7 +182,7 @@ export function ProductTable({
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
-            placeholder="Search products by name or description..."
+            placeholder="Search product name or category..."
             value={searchQuery}
             onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             className="pl-9"
@@ -240,11 +232,11 @@ export function ProductTable({
               </SelectItem>
             </SelectContent>
           </Select>
-          {(statusFilter !== "all" || hotFilter !== "all") && (
+          {filtersActive && (
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => { setStatusFilter("all"); setHotFilter("all"); }}
+              onClick={() => { setSearchQuery(""); setCategoryFilter("all"); setStatusFilter("all"); setHotFilter("all"); setPage(1); }}
               className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
               data-testid="button-clear-filters"
             >
@@ -287,7 +279,7 @@ export function ProductTable({
         </div>
       )}
 
-      {filteredProducts.length !== products.length && filteredProducts.length > 0 && (
+      {filtersActive && (
         <p className="text-xs text-muted-foreground">
           Showing {filteredProducts.length} of {products.length} products
         </p>
