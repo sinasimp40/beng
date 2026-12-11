@@ -125,6 +125,17 @@ describe("VietCod catalog and order helpers", () => {
     assert.match(video.config, /Model ID: muse-video/);
     assert.doesNotMatch(video.config, /"messages"/);
   });
+  it("generates OS-specific Codex setup commands for the BuyBit gateway", () => {
+    const setup = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "responses", endpoint: "/v1/responses", app: "codex", apiKey: "sk-test", models: ["codex-6"], model: "codex-6" });
+    assert.equal(setup.installer, true);
+    assert.match(setup.config, /https:\/\/buybit\.cloud\/v1/);
+    assert.match(setup.config, /codex-6/);
+    for (const command of Object.values(setup.commands)) {
+      assert.ok(command.length > 0);
+      assert.match(command, /codex/i);
+    }
+    assert.doesNotMatch(setup.config, /router\.vietcod\.com|vietcod\.com\/setup-/i);
+  });
   it("maps every sandbox-verified product to its purchased API protocol", () => {
     const fixtures = [
       ["vietcod-api-bear-pack", "chat-completions", "/v1/chat/completions"],
