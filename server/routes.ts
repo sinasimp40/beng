@@ -2818,7 +2818,15 @@ export async function registerRoutes(
     // optional source of the exact purchased product profile.
     let setup: VietcodSetupProfile | undefined;
     try { setup = (await resolveVietcodAccess(apiKey)).setup; } catch {}
-    return checkVietcodKey(apiKey, setup);
+    try { return await checkVietcodKey(apiKey, setup); }
+    catch (error) {
+      if (error instanceof TypeError || error instanceof DOMException && error.name === "TimeoutError") {
+        throw new CreditAccessError("VietCod usage verification is temporarily unavailable. Please try again shortly.", 502);
+      }
+      const upstreamStatus = error && typeof error === "object" && "status" in error ? Number(error.status) : 400;
+      const status = upstreamStatus === 429 ? 429 : upstreamStatus >= 500 ? 502 : 400;
+      throw new CreditAccessError(error instanceof Error ? error.message : "This API key could not be verified.", status);
+    }
   }
 
   const looksLikeVietcodKey = (apiKey: string) => /^sk-[A-Za-z0-9][A-Za-z0-9_-]{5,298}$/.test(apiKey.trim());
@@ -2998,17 +3006,18 @@ export async function registerRoutes(
         try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
         return res.json(usage);
       }
-      // Resolve keys issued by this store before probing unrelated upstream
-      // services. This avoids disclosing a known customer key to other
-      // gateways and makes provider detection deterministic.
+      // Keys purchased from this store have a local hash record, so route
+      // them directly without disclosing them to the other providers.
       if (!input.provider) {
-        if (looksLikeVietcodKey(input.apiKey)) {
+        let locallyIssuedVietcod = false;
+        try { await resolveVietcodOrderNo(input.apiKey); locallyIssuedVietcod = true; } catch {}
+        if (locallyIssuedVietcod) {
           const usage = await checkVietcodAccessKey(input.apiKey);
           try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
           return res.json(usage);
         }
       }
-      let result: { provider: "primary" | "sub"; value: any } | undefined;
+      let result: { provider: "primary" | "sub" | "vietcod"; value: any } | undefined;
       let firstError: unknown;
       try {
         result = await checkAccessProviders({
@@ -3026,6 +3035,7 @@ export async function registerRoutes(
             return body.data ?? body;
           },
           sub: () => checkMiraiSubKey(input.apiKey),
+          ...(input.provider ? {} : { vietcod: () => checkVietcodAccessKey(input.apiKey) }),
         }, input.provider);
       } catch (error) {
         firstError = error;
@@ -3033,7 +3043,9 @@ export async function registerRoutes(
       let resolvedResult: { provider: "primary" | "sub" | "vietcod"; value: any } | undefined = result as any;
       if (!resolvedResult) throw firstError || new CreditAccessError("This API key could not be verified.", 400);
       const { source: _source, ...safeResult } = resolvedResult.value;
-      if (resolvedResult.provider !== "vietcod") {
+      if (resolvedResult.provider === "vietcod") {
+        try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
+      } else {
         try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
       }
       res.json({ ...safeResult, provider: resolvedResult.provider });
@@ -3063,8 +3075,12 @@ export async function registerRoutes(
       const requestInit = { method: req.method, headers, body: hasBody ? JSON.stringify(req.body) : undefined, signal: controller.signal };
       const authorization = headers.Authorization || headers["x-api-key"] || headers["x-goog-api-key"] || "";
       const apiKey = authorization.replace(/^Bearer\s+/i, "").trim();
-      const vietcodKey = looksLikeVietcodKey(apiKey);
-      if (lockedVietcod && !vietcodKey) {
+      // All providers issue sk- keys. Never infer VietCod identity from key shape.
+      let vietcodKey = lockedVietcod;
+      if (!lockedVietcod && apiKey) {
+        try { await resolveVietcodOrderNo(apiKey); vietcodKey = true; } catch {}
+      }
+      if (lockedVietcod && !looksLikeVietcodKey(apiKey)) {
         return res.status(401).json({ error: "Enter a valid VietCod API key." });
       }
       if (vietcodKey) {

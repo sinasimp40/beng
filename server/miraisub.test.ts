@@ -239,6 +239,17 @@ describe("automatic API key provider detection", () => {
     }), error => error === unavailable);
   });
 
+  it("checks VietCod only after Mirai providers reject a shared sk-prefixed key", async () => {
+    const called: string[] = [];
+    const result = await checkAccessProviders({
+      primary: async () => { called.push("miraiapi"); throw Object.assign(new Error("invalid"), { status: 400 }); },
+      sub: async () => { called.push("miraisub"); throw Object.assign(new Error("invalid"), { status: 400 }); },
+      vietcod: async () => { called.push("vietcod"); return { provider: "vietcod" }; },
+    });
+    assert.deepEqual(called, ["miraiapi", "miraisub", "vietcod"]);
+    assert.equal(result.provider, "vietcod");
+  });
+
   it("honors explicit providers for older clients", async () => {
     const result = await checkAccessProviders({
       primary: async () => { throw new Error("Must not call primary"); },
