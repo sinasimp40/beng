@@ -4,6 +4,7 @@ import { storage } from "./storage";
 import type { Product } from "@shared/schema";
 
 const RESELLER_URL = "https://vietcod.com/api/reseller/v1";
+const USAGE_URL = "https://usage.vietcod.com/api/usage";
 const GATEWAY_ORIGIN = "https://router.vietcod.com";
 const GATEWAY_URL = GATEWAY_ORIGIN + "/v1";
 const KEY_SETTING = "vietcod_reseller_api_key";
@@ -238,25 +239,38 @@ export function vietcodKeyHash(apiKey: string): string { return createHash("sha2
 function safeHistory(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) return [];
   return value.map(item => { const source = record(item); return {
-    created_at: source.created_at ?? source.createdAt, model: typeof source.model === "string" ? source.model : undefined,
+    created_at: source.created_at ?? source.createdAt ?? source.timestamp, model: typeof source.model === "string" ? source.model : undefined,
     status: typeof source.status === "string" ? source.status : undefined, error_code: typeof source.error_code === "string" ? source.error_code : undefined,
-    prompt_tokens: numberFrom(source, ["prompt_tokens", "input_tokens"]), completion_tokens: numberFrom(source, ["completion_tokens", "output_tokens"]),
-    total_tokens: numberFrom(source, ["total_tokens", "tokens"]), quota: numberFrom(source, ["quota", "cost", "cost_usd"]),
+    prompt_tokens: numberFrom(source, ["prompt_tokens", "promptTokens", "input_tokens"]), completion_tokens: numberFrom(source, ["completion_tokens", "completionTokens", "output_tokens"]),
+    total_tokens: numberFrom(source, ["total_tokens", "totalTokens", "tokens"]), quota: numberFrom(source, ["quota", "cost", "cost_usd"]), cost_usd: numberFrom(source, ["cost", "cost_usd"]),
   }; });
 }
-export async function checkVietcodKey(apiKey: string, orderNo: string): Promise<Record<string, unknown>> {
-  const usage = await getVietcodOrderUsage(orderNo); const order = await getVietcodOrder(orderNo).catch(() => undefined);
-  const source = record(usage.usage || usage.data || usage); const credentials = order?.credentials; const stats = record(source.stats24h || source.stats_24h);
+export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: string): Record<string, unknown> {
+  const quota = record(data.quotaOverview);
+  const items = safeHistory(data.recentRequests);
+  const totalRequests = numberFrom(data, ["totalRequests"]);
+  const totalQuota = numberFrom(quota, ["totalQuota"]);
+  const totalUsed = numberFrom(quota, ["totalUsedTokens"]);
+  const remaining = numberFrom(quota, ["remainingTokens"]);
   return {
-    provider: "vietcod", state: stringFrom(source, ["state", "status"]) || order?.status || "active", status: stringFrom(source, ["status", "state"]) || order?.status,
-    plan: stringFrom(source, ["plan", "plan_name", "package_name"]), expires_at: source.expires_at ?? source.expiresAt ?? order?.expiresAt,
-    quota_total: numberFrom(source, ["quota_total", "quotaTotal", "total_quota", "quota"]), quota_remaining: numberFrom(source, ["quota_remaining", "quotaRemaining", "remaining_quota", "remaining"]),
-    requests_24h: numberFrom(source, ["requests_24h", "requests24h", "total_requests"]), error_rate_24h: numberFrom(source, ["error_rate_24h", "errorRate24h"]), success_rate_24h: numberFrom(source, ["success_rate_24h", "successRate24h"]),
-    limit_usd: numberFrom(source, ["limit_usd", "limitUsd"]), used_usd: numberFrom(source, ["used_usd", "usedUsd"]),
-    stats24h: Object.keys(stats).length ? { ok: numberFrom(stats, ["ok", "success"]), err: numberFrom(stats, ["err", "errors", "failed"]), tokens: numberFrom(stats, ["tokens", "total_tokens"]), usd: numberFrom(stats, ["usd", "cost_usd"]) } : undefined,
-    models: credentials?.models?.length ? credentials.models : modelsFrom(source.models, source.allowed_models),
-    items: safeHistory(source.items || source.history || source.requests), order_no: orderNo, key: apiKey.slice(0, 7) + "****" + apiKey.slice(-4),
+    provider: "vietcod", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
+    plan: stringFrom(data, ["planName"]), expires_at: data.expiresAt,
+    quota_total: totalQuota, quota_remaining: remaining, requests_24h: totalRequests,
+    models: Array.isArray(data.allowedModels) ? data.allowedModels.filter((value): value is string => typeof value === "string") : [],
+    items, key: apiKey.slice(0, 7) + "****" + apiKey.slice(-4),
+    history_total_tokens: totalUsed, total_requests: totalRequests, customer_model: stringFrom(data, ["customerModel"]),
   };
+}
+export async function checkVietcodKey(apiKey: string): Promise<Record<string, unknown>> {
+  const response = await fetch(USAGE_URL + "?key=" + encodeURIComponent(apiKey.trim()), {
+    headers: { Accept: "application/json", "User-Agent": "BuyBit-Usage-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  const body = record(await response.json().catch(() => null));
+  const data = record(body.data);
+  if (!response.ok || body.success !== true || !Object.keys(data).length) {
+    throw new Error(typeof body.error === "string" ? body.error : "This API key could not be checked by the usage service.");
+  }
+  return normalizeVietcodUsage(data, apiKey);
 }
 export function buildVietcodOrderPayload(packageCode: string, quantity: number, externalRef: string): Record<string, unknown> {
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) throw new Error("Invalid package quantity");

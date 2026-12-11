@@ -25,7 +25,7 @@ export function VietcodSettings() {
 
   useEffect(() => {
     if (data?.vndPerUsd) setVndPerUsd(String(data.vndPerUsd));
-    if (data?.error) toast({ title: "Additional provider connection error", description: data.error, variant: "destructive" });
+    if (data?.error) toast({ title: "VietCod connection error", description: data.error, variant: "destructive" });
   }, [data?.error, data?.vndPerUsd, toast]);
 
   const invalidate = async () => {
@@ -55,12 +55,12 @@ export function VietcodSettings() {
 
   return <div className="space-y-6">
     <Card>
-      <CardHeader><CardTitle className="flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary" />Additional API provider</CardTitle><p className="text-sm text-muted-foreground">Reseller credentials stay encrypted on the server. Catalog refresh updates provider data and wallet-based stock, while preserving manual BuyBit prices and product edits. Newly imported items are disabled for review.</p></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary" />VietCod reseller</CardTitle><p className="text-sm text-muted-foreground">Enter a VietCod reseller key (rsl_...) here to import products. Customer API keys (sk-...) are checked on the Redeem page and cannot import the catalog. Reseller credentials stay encrypted on the server; newly imported products are disabled for review.</p></CardHeader>
       <CardContent className="space-y-5">
         <div className="grid gap-4 md:grid-cols-[1fr_190px]"><div className="space-y-2"><Label htmlFor="vietcod-api-key">Reseller API key</Label><div className="flex gap-2"><Input id="vietcod-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder={data?.configured ? "Enter a new key to rotate it" : "rsl_..."} autoComplete="new-password" /><Button onClick={() => save.mutate()} disabled={!apiKey.trim() || save.isPending}><Save className="h-4 w-4" />Save &amp; sync</Button></div></div><div className="space-y-2"><Label htmlFor="vietcod-rate">VND per USD</Label><Input id="vietcod-rate" inputMode="numeric" value={vndPerUsd} onChange={event => setVndPerUsd(event.target.value.replace(/[^0-9]/g, ""))} /><p className="text-xs text-muted-foreground">Used only for new default selling prices and stock estimates.</p></div></div>
         {isLoading ? <p className="text-sm text-muted-foreground">Checking connection...</p> : data?.configured && data.balance ? <div className="flex flex-wrap items-center gap-3 border-t pt-4"><Badge variant="outline" className="gap-2"><WalletCards className="h-3.5 w-3.5" />Balance: {data.balance.balanceVnd.toLocaleString()} VND{data.balance.balanceUsd !== undefined ? ` (~$${data.balance.balanceUsd.toFixed(2)})` : ""}</Badge><Button variant="outline" size="sm" onClick={() => sync.mutate()} disabled={sync.isPending}><RefreshCw className={`h-4 w-4 ${sync.isPending ? "animate-spin" : ""}`} />Refresh balance &amp; catalog</Button></div> : <p className="text-sm text-muted-foreground">No reseller key configured.</p>}
       </CardContent>
     </Card>
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5 text-primary" />Product sync behavior</CardTitle></CardHeader><CardContent className="space-y-2 text-sm text-muted-foreground"><p>• Catalog and balance refresh automatically every five minutes and on checkout validation.</p><p>• Provider stock reflects affordable units from the reseller wallet. Products removed upstream are marked unavailable without deleting your product records.</p><p>• Names, descriptions, images, and prices you edit manually are retained. Newly imported packages stay disabled until you enable them.</p><p>• Customer API settings use BuyBit-branded base URLs. Usage checks work only for API keys issued by a BuyBit provider order.</p></CardContent></Card>
+    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5 text-primary" />VietCod product sync</CardTitle></CardHeader><CardContent className="space-y-2 text-sm text-muted-foreground"><p>• Catalog and balance refresh automatically every 60 seconds and during checkout validation.</p><p>• Product stock is estimated from affordable units in the reseller wallet; checkout also validates the current upstream quote.</p><p>• Your edited names, descriptions, images, and prices are preserved. New imports remain disabled until you enable them.</p><p>• Customer API settings use BuyBit-branded base URLs. The Redeem page checks VietCod customer keys through the usage service.</p></CardContent></Card>
   </div>;
 }

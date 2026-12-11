@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 // These tests cover pure helpers only; a placeholder connection string is
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-const { buildVietcodOrderPayload, normalizeVietcodCatalog, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
+const { buildVietcodOrderPayload, normalizeVietcodCatalog, normalizeVietcodUsage, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
 
 describe("additional reseller catalog and order helpers", () => {
   it("normalizes nested packages and preserves models, duration, and upstream availability", () => {
@@ -29,6 +29,25 @@ describe("additional reseller catalog and order helpers", () => {
     });
     assert.throws(() => buildVietcodOrderPayload("product::package", 0, "ORDER-123"), /quantity/i);
     assert.throws(() => buildVietcodOrderPayload("product", 1, " "), /reference/i);
+  });
+
+  it("maps the published usage dashboard response without returning request IPs or the full key", () => {
+    const usage = normalizeVietcodUsage({
+      planName: "Codex API", isActive: true, expiresAt: "2027-01-10T00:00:00.000Z", totalRequests: 12,
+      customerModel: "Claude-Opus", allowedModels: ["Claude-Opus", "Claude-Sonnet"],
+      quotaOverview: { totalQuota: 50_000_000, totalUsedTokens: 3_500_000, remainingTokens: 46_500_000 },
+      recentRequests: [{ model: "Claude-Opus", promptTokens: 10, completionTokens: 5, timestamp: "2026-12-10T00:00:00.000Z", status: "success", ip: "192.0.2.1" }],
+    }, "sk-test-redge0-secret");
+
+    assert.equal(usage.provider, "vietcod");
+    assert.equal(usage.state, "active");
+    assert.equal(usage.plan, "Codex API");
+    assert.equal(usage.quota_total, 50_000_000);
+    assert.equal(usage.quota_remaining, 46_500_000);
+    assert.deepEqual(usage.models, ["Claude-Opus", "Claude-Sonnet"]);
+    assert.equal((usage.items as Record<string, unknown>[])[0].created_at, "2026-12-10T00:00:00.000Z");
+    assert.equal("ip" in (usage.items as Record<string, unknown>[])[0], false);
+    assert.equal(usage.key, "sk-test****cret");
   });
 
   it("rejects encoded traversal and retains ordinary API query strings", () => {

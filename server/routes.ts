@@ -2747,7 +2747,7 @@ export async function registerRoutes(
     return item.orderNo;
   }
 
-  const looksLikeVietcodKey = (apiKey: string) => /^sk-[a-z0-9]+-redge0-/i.test(apiKey.trim());
+  const looksLikeVietcodKey = (apiKey: string) => /^sk-[a-z0-9]+-redge0-[A-Za-z0-9_-]+$/i.test(apiKey.trim());
 
   // Customer access portal. These routes keep the upstream service and
   // reseller credential entirely on the server side.
@@ -2879,9 +2879,8 @@ export async function registerRoutes(
         return res.json({ items: (data.items || []).map(normalizeCreditHistory), total_pages: 1 });
       }
       if (input.provider === "vietcod") {
-        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
-        const orderNo = await resolveVietcodOrderNo(input.apiKey);
-        const usage = await checkVietcodKey(input.apiKey, orderNo);
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
+        const usage = await checkVietcodKey(input.apiKey);
         const items = Array.isArray(usage.items) ? usage.items : Array.isArray(usage.history) ? usage.history : [];
         return res.json({ items, total_pages: 1 });
       }
@@ -2904,9 +2903,8 @@ export async function registerRoutes(
         return res.json({ ...safeResult, provider: "sub" });
       }
       if (input.provider === "vietcod") {
-        if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
-        const orderNo = await resolveVietcodOrderNo(input.apiKey);
-        return res.json(await checkVietcodKey(input.apiKey, orderNo));
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
+        return res.json(await checkVietcodKey(input.apiKey));
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
       const upstream = await proxyPublicApi("/usage/refresh", { method: "POST", headers: { Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) } });
@@ -2921,20 +2919,21 @@ export async function registerRoutes(
     try {
       const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body);
       if (input.provider === "vietcod") {
-        const orderNo = await resolveVietcodOrderNo(input.apiKey);
-        return res.json(await checkVietcodKey(input.apiKey, orderNo));
+        if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid additional-provider API key" });
+        return res.json(await checkVietcodKey(input.apiKey));
       }
       // Resolve keys issued by this store before probing unrelated upstream
       // services. This avoids disclosing a known customer key to other
       // gateways and makes provider detection deterministic.
       if (!input.provider) {
         try {
-          const orderNo = await resolveVietcodOrderNo(input.apiKey);
-          return res.json(await checkVietcodKey(input.apiKey, orderNo));
+          await resolveVietcodOrderNo(input.apiKey);
         } catch {
-          if (looksLikeVietcodKey(input.apiKey)) throw new CreditAccessError("This additional API key was not issued by this store or cannot be checked yet.", 400);
-          /* continue with the two existing access services */
+          if (!looksLikeVietcodKey(input.apiKey)) {
+            /* continue with the two existing access services */
+          }
         }
+        if (looksLikeVietcodKey(input.apiKey)) return res.json(await checkVietcodKey(input.apiKey));
       }
       let result: { provider: "primary" | "sub"; value: any } | undefined;
       let firstError: unknown;
