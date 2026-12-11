@@ -367,6 +367,16 @@ export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrd
     raw: source,
   };
 }
+const VIETCOD_FAILURE_STATUSES = new Set(["fail", "failed", "failure", "cancel", "cancelled", "canceled", "cancelling", "canceling", "reject", "rejected", "refund", "refunded", "refunding", "void", "decline", "declined", "error"]);
+export function isVietcodOrderDeliverable(order: Pick<VietcodOrderResult, "status" | "credentials" | "isSandbox">): boolean {
+  if (order.isSandbox) return false;
+  const statusWords = order.status.toLowerCase().split(/[^a-z0-9]+/);
+  if (statusWords.some(word => VIETCOD_FAILURE_STATUSES.has(word))) return false;
+  // Some successful orders return a provisioned key with a provider-specific
+  // status label. The key is the purchased item, so accept it unless the
+  // provider explicitly reports a terminal failure state.
+  return Boolean(order.credentials?.apiKey.trim());
+}
 export function vietcodKeyHash(apiKey: string): string { return createHash("sha256").update(apiKey.trim()).digest("hex"); }
 function safeHistory(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) return [];

@@ -17,7 +17,7 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, getMiraiPackagesForAccessCatalog, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct, publicMiraiPackageMetadata } from "./mirai";
-import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, isManagedProviderProduct, isVietcodProduct, newVietcodIdempotencyKey, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
+import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, isManagedProviderProduct, isVietcodOrderDeliverable, isVietcodProduct, newVietcodIdempotencyKey, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
@@ -693,8 +693,8 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
           touchedVietcod = true;
           if (item.quantity !== 1) throw new Error("VietCod packages can only be fulfilled one key at a time");
           const result = await purchaseVietcodPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
-           if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
-          if (!["completed", "fulfilled", "success"].includes(result.status.toLowerCase())) throw new Error("Provider order was not fulfilled");
+          if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
+          if (!isVietcodOrderDeliverable(result)) throw new Error("Provider order was not fulfilled");
           if (!result.credentials?.apiKey) throw new Error("Provider returned no API key");
           const [productId, packageId] = (product.providerPackageCode || "").split("::", 2);
           const setup = deriveVietcodSetupProfile({

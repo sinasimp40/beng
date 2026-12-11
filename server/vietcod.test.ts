@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 // These tests cover pure helpers only; a placeholder connection string is
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, normalizeVietcodCatalog, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
+const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, normalizeVietcodCatalog, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
 const { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, buildVietcodSetup, vietcodBaseUrls, vietcodSetupApps } = await import("../shared/vietcod-access");
 
 describe("VietCod catalog and order helpers", () => {
@@ -30,6 +30,26 @@ describe("VietCod catalog and order helpers", () => {
     });
     assert.throws(() => buildVietcodOrderPayload("product::package", 0, "ORDER-123"), /quantity/i);
     assert.throws(() => buildVietcodOrderPayload("product", 1, " "), /reference/i);
+  });
+
+  it("accepts a provisioned key when the provider returns a nonstandard success status", () => {
+    const order = normalizeVietcodOrder({
+      status: "processing-complete",
+      order_no: "VC-123",
+      credentials: { api_key: "sk-provider-key" },
+    });
+    assert.equal(order.credentials?.apiKey, "sk-provider-key");
+    assert.equal(isVietcodOrderDeliverable(order), true);
+  });
+
+  it("rejects explicit failed and sandbox orders even if they include a key", () => {
+    const failed = normalizeVietcodOrder({ status: "payment_failed", credentials: { api_key: "sk-provider-key" } });
+    const cancelled = normalizeVietcodOrder({ status: "cancelled", credentials: { api_key: "sk-provider-key" } });
+    const sandbox = normalizeVietcodOrder({ status: "fulfilled", is_sandbox: true, credentials: { api_key: "sk-provider-key" } });
+    assert.equal(isVietcodOrderDeliverable(failed), false);
+    assert.equal(isVietcodOrderDeliverable(cancelled), false);
+    assert.equal(isVietcodOrderDeliverable(sandbox), false);
+    assert.equal(isVietcodOrderDeliverable({ ...sandbox, isSandbox: false, credentials: undefined }), false);
   });
 
   it("maps the published usage dashboard response without returning request IPs or the full key", () => {
@@ -124,6 +144,13 @@ describe("VietCod catalog and order helpers", () => {
     assert.match(video.config, /https:\/\/buybit\.cloud\/v1\/videos\/generations/);
     assert.match(video.config, /Model ID: muse-video/);
     assert.doesNotMatch(video.config, /"messages"/);
+  });
+  it("keeps provider names and upstream domains out of customer setup fallback", () => {
+    const result = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "unknown", app: "api", apiKey: "sk-test", models: [], model: "YOUR_MODEL" });
+    assert.match(result.config, /Setup details unavailable/);
+    assert.match(result.config, /contact support/);
+    assert.doesNotMatch(result.config, /vietcod|miraiapi|miraisub|router\.vietcod|usage\.vietcod/i);
+    assert.equal(result.path, "Setup details unavailable");
   });
   it("generates OS-specific Codex setup commands for the BuyBit gateway", () => {
     const setup = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "responses", endpoint: "/v1/responses", app: "codex", apiKey: "sk-test", models: ["codex-6"], model: "codex-6" });
