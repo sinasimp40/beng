@@ -239,21 +239,6 @@ function rewriteInstaller(text: string, origin: string): string {
     .replaceAll("https://api.miraiapi.com", origin);
 }
 
-function formatVietcodDelivery(credentials: { apiKey: string; models: string[]; expiresAt?: string | number }): string {
-  const modelLines = credentials.models.length ? credentials.models.join(", ") : "Provider-defined models";
-  const origin = buybitGatewayOrigin();
-  return vietcodDeliveryText(credentials.apiKey); /*
-    "API ACCESS CREDENTIALS",
-    "━━━━━━━━━━━━━━━━━━━━━",
-    `API key: ${credentials.apiKey}`,
-    `Base URL: ${origin}/v1`,
-    `Models: ${modelLines}`,
-    credentials.expiresAt ? `Expires: ${credentials.expiresAt}` : "",
-    "",
-    "Use this key with the BuyBit API gateway. Keep it private and configure your preferred app from the Developer Access page.",
-  ].filter(Boolean).join("\n"); */
-}
-
 function hslToHex(h: number, s: number, l: number): string {
   s /= 100;
   l /= 100;
