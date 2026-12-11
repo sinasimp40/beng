@@ -99,6 +99,8 @@ function stringList(value: unknown): string[] {
   return typeof value === "string" ? value.split(/[,\n]/).map(item => item.trim()).filter(Boolean) : [];
 }
 function days(period?: string): number { const match = String(period || "").match(/(\d+)\s*d/i); return match ? Math.max(1, Number(match[1])) : 1; }
+function isGenericModelLabel(value: string): boolean { const normalized = value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase(); return ["tat ca model", "all model", "all models", "none", "null", "undefined"].includes(normalized); }
+function usableModels(values: unknown[]): string[] { return [...new Set(values.flatMap(value => stringList(value)).filter(item => !isGenericModelLabel(item) && /^[A-Za-z][A-Za-z0-9._:-]{1,159}$/.test(item)))]; }
 function modelsFrom(...values: unknown[]): string[] {
   const result = new Set<string>();
   for (const value of values) {
@@ -159,7 +161,9 @@ export function deriveVietcodSetupProfile(input: {
   models?: unknown; endpoint?: string;
 }): VietcodSetupProfile {
   const models = modelsFrom(input.models);
-  const known = (input.productId && VERIFIED_PRODUCT_PROTOCOLS[input.productId]) || protocolFromModels(models);
+  const hint = typeof input.productName === "string" ? input.productName : "";
+  if (!models.length && /deepseek/i.test(hint)) models.push("deepseek-v4.1");
+  const known = (input.productId && VERIFIED_PRODUCT_PROTOCOLS[input.productId]) || protocolFromModels(models) || (/deepseek/i.test(hint) ? VERIFIED_PRODUCT_PROTOCOLS["cg-api-key-deepseek"] : undefined);
   const endpoint = endpointPath(input.endpoint) || known?.endpoint;
   const protocol = protocolFromEndpoint(endpoint) || known?.protocol || "unknown";
   return {
@@ -374,8 +378,10 @@ export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: str
   const totalQuota = numberFrom(quota, ["totalQuota"]);
   const totalUsed = numberFrom(quota, ["totalUsedTokens"]);
   const remaining = numberFrom(quota, ["remainingTokens"]);
-  const liveModels = Array.isArray(data.allowedModels) ? data.allowedModels.filter((value): value is string => typeof value === "string") : [];
-  const setup = vietcodPublicSetup(storedSetup, liveModels);
+  const liveModels = usableModels([data.allowedModels, data.customerModel, ...(Array.isArray(data.recentRequests) ? data.recentRequests.map(item => record(item).model) : [])]);
+  const usageHint = [data.planName, data.customerModel, data.productName].filter(value => typeof value === "string").join(" ");
+  const inferredSetup = storedSetup || deriveVietcodSetupProfile({ productName: usageHint, models: liveModels });
+  const setup = vietcodPublicSetup(inferredSetup, liveModels);
   return {
     provider: "vietcod", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
     plan: stringFrom(data, ["planName"]), expires_at: data.expiresAt,

@@ -81,6 +81,10 @@ export function buildVietcodSetup(input: {
     ? `${urls.anthropic}${endpointPath.replace(/^\/v1/, "")}`
     : `${input.origin.replace(/\/$/, "")}${endpointPath}`;
   const auth = input.protocol === "messages" ? `x-api-key: ${input.apiKey}\nanthropic-version: 2023-06-01` : `Authorization: Bearer ${input.apiKey}`;
+  if (input.protocol === "unknown") {
+    const config = `Protocol: unavailable\nEndpoint: unavailable\n\nVietCod verified this key, but its usage response did not identify the purchased product protocol or model. Quick Setup will not guess a Codex, Claude, or chat configuration. Use a key with product metadata or check the product purchase record.`;
+    return { config, path: "Product metadata required", after: "No application configuration was generated until VietCod returns the product protocol and model.", downloadFilename: undefined, installer: false, commands: { powershell: "", bash: "", cmd: "" }, openAiBaseUrl: urls.openAi, anthropicBaseUrl: urls.anthropic };
+  }
   if (input.protocol === "videos" || input.protocol === "images") {
     const config = `Protocol: ${input.protocol}\nMethod: POST\nEndpoint: ${endpoint}\n${auth}\nContent-Type: application/json or multipart/form-data (as required by the endpoint)\nModel ID: ${input.model}\n\nAllowed models: ${input.models.join(", ")}\n\nUse the request fields documented for this endpoint; no chat request body is substituted.`;
     return { config, path: "API request / cURL", after: "Send a request using the media endpoint's documented payload.", downloadFilename: undefined, installer: false, commands: { powershell: "", bash: "", cmd: "" }, openAiBaseUrl: urls.openAi, anthropicBaseUrl: urls.anthropic };
