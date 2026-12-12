@@ -66,6 +66,7 @@ export function buildUnlimitedSetup(input: {
     const app = input.app as CreditSetupApp;
     const generated = buildCreditSetup({
       ...input, family, app, gateway: { openAiBaseUrl: urls.openAi, anthropicBaseUrl: urls.anthropic },
+      branding: "buybit",
       opus: input.opus || input.model, sonnet: input.sonnet || input.model, haiku: input.haiku || input.model,
     });
     return { ...generated, openAiBaseUrl: urls.openAi, anthropicBaseUrl: urls.anthropic };

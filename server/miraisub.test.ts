@@ -79,6 +79,8 @@ describe("BuyBit credit setup generation", () => {
     });
     const claudeConfig = JSON.parse(claude.config);
     const gptConfig = JSON.parse(gpt.config);
+    assert.equal(claudeConfig.provider.buybit_credit.name, "BuyBit Credit API");
+    assert.equal(gptConfig.provider.buybit_credit.name, "BuyBit Credit API");
     assert.equal(claudeConfig.provider.buybit_credit.options.baseURL, "https://buybit.cloud/credit/anthropic/v1");
     assert.equal(gptConfig.provider.buybit_credit.options.baseURL, "https://buybit.cloud/credit/v1");
     assert.match(claude.config, /buybit\.cloud\/credit\/anthropic\/v1/);

@@ -38,6 +38,7 @@ import { useToast } from "@/hooks/use-toast";
 import { AdminPagination } from "@/components/admin/admin-pagination";
 import { naturalProductNameCompare } from "@shared/product-sort";
 import { matchesAdminProductFilters } from "@shared/product-filter";
+import { productSearchScore } from "@shared/product-search";
 
 interface ProductTableProps {
   products: ProductWithVariants[];
@@ -97,6 +98,11 @@ export function ProductTable({
     }));
 
     const parents = filtered.filter(p => !p.parentId).sort((a, b) => {
+      if (searchQuery.trim()) {
+        const relevanceDiff = (productSearchScore(a, searchQuery) ?? Number.MAX_SAFE_INTEGER)
+          - (productSearchScore(b, searchQuery) ?? Number.MAX_SAFE_INTEGER);
+        if (relevanceDiff !== 0) return relevanceDiff;
+      }
       const nameOrder = naturalProductNameCompare(a.name, b.name);
       return nameOrder || (b.isHot || 0) - (a.isHot || 0);
     });
@@ -105,12 +111,26 @@ export function ProductTable({
       result.push(parent);
       const children = filtered
         .filter(p => p.parentId === parent.id)
-        .sort((a, b) => naturalProductNameCompare(a.name, b.name));
+        .sort((a, b) => {
+          if (searchQuery.trim()) {
+            const relevanceDiff = (productSearchScore(a, searchQuery) ?? Number.MAX_SAFE_INTEGER)
+              - (productSearchScore(b, searchQuery) ?? Number.MAX_SAFE_INTEGER);
+            if (relevanceDiff !== 0) return relevanceDiff;
+          }
+          return naturalProductNameCompare(a.name, b.name);
+        });
       result.push(...children);
     }
     const orphanChildren = filtered
       .filter(p => p.parentId && !parents.some(parent => parent.id === p.parentId))
-      .sort((a, b) => naturalProductNameCompare(a.name, b.name));
+      .sort((a, b) => {
+        if (searchQuery.trim()) {
+          const relevanceDiff = (productSearchScore(a, searchQuery) ?? Number.MAX_SAFE_INTEGER)
+            - (productSearchScore(b, searchQuery) ?? Number.MAX_SAFE_INTEGER);
+          if (relevanceDiff !== 0) return relevanceDiff;
+        }
+        return naturalProductNameCompare(a.name, b.name);
+      });
     result.push(...orphanChildren);
     return result;
   })();

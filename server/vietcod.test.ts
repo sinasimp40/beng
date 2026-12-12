@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 // These tests cover pure helpers only; a placeholder connection string is
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, normalizeVietcodCatalog, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
+const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, normalizeVietcodCatalog, normalizeVietcodDescription, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock, vietcodProductDescription } = await import("./vietcod");
 const { buildUnlimitedClaudeCodeSettings, buildUnlimitedClaudeDesktopConfig, buildUnlimitedSetup, unlimitedBaseUrls, unlimitedSetupApps } = await import("../shared/unlimited-access");
 
 describe("VietCod catalog and order helpers", () => {
@@ -22,6 +22,29 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(packages[0].durationSeconds, 86400);
     assert.equal(vietcodPackageStock(120000, packages[0]), 2);
     assert.equal(vietcodDefaultPrice(packages[0]), 2.3);
+  });
+
+  it("converts catalog HTML descriptions into readable text without styles or markup", () => {
+    const html = '<div style="display:flex"><div><strong>GPT (2 models)</strong><div><code>codex-6</code><span>514 VND / 1M</span></div><div><code>codex-6</code><span>914 VND / 1M</span></div></div></div>';
+    const description = normalizeVietcodDescription(html);
+    assert.match(description, /GPT \(2 models\)/);
+    assert.match(description, /codex-6 514 VND \/ 1M/);
+    assert.match(description, /codex-6 914 VND \/ 1M/);
+    assert.doesNotMatch(description, /<div|style=/i);
+    assert.equal(normalizeVietcodDescription("Unlimited &amp; ready&#x20;to use"), "Unlimited & ready to use");
+  });
+
+  it("uses normalized catalog descriptions in new product details", () => {
+    const [pkg] = normalizeVietcodCatalog({ products: [{
+      product_id: "catalog-item",
+      product_name_en: "Readable product",
+      description_en: "<div>Readable details</div>",
+      packages: [{ package_id: "one-day", package_name_en: "1 Day", price_usd: 1, duration_days: 1, models: ["model-one"] }],
+    }] });
+    const description = vietcodProductDescription(pkg);
+    assert.match(description, /^Readable details/);
+    assert.match(description, /Included models: model-one/);
+    assert.doesNotMatch(description, /<div|<b>/i);
   });
 
   it("creates only validated package order payloads", () => {
@@ -185,6 +208,7 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(setup.installer, true);
     assert.match(setup.config, /https:\/\/buybit\.cloud\/v1/);
     assert.match(setup.config, /codex-6/);
+    assert.match(setup.config, /name = "BuyBit API"/);
     for (const command of Object.values(setup.commands)) {
       assert.ok(command.length > 0);
       assert.match(command, /codex/i);

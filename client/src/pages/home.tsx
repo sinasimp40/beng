@@ -17,6 +17,7 @@ import { useProductUpdates } from "@/hooks/use-product-updates";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { naturalProductCompare } from "@shared/product-sort";
+import { matchesProductSearch, productSearchScore } from "@shared/product-search";
 
 export type SortOption = "default" | "price-low" | "price-high" | "name-az" | "name-za";
 
@@ -55,9 +56,7 @@ export default function Home() {
 
   const filteredProducts = useMemo(() => {
     const filtered = products.filter((product) => {
-      const matchesSearch = product.name
-        .toLowerCase()
-        .includes(searchQuery.toLowerCase());
+      const matchesSearch = matchesProductSearch(product, searchQuery);
       const matchesCategory =
         selectedCategory === "All" || product.category === selectedCategory;
       const matchesCountry =
@@ -67,6 +66,11 @@ export default function Home() {
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
+      if (sortBy === "default" && searchQuery.trim()) {
+        const relevanceDiff = (productSearchScore(a, searchQuery) ?? Number.MAX_SAFE_INTEGER)
+          - (productSearchScore(b, searchQuery) ?? Number.MAX_SAFE_INTEGER);
+        if (relevanceDiff !== 0) return relevanceDiff;
+      }
       const hotDiff = (b.isHot || 0) - (a.isHot || 0);
       if (hotDiff !== 0) return hotDiff;
       if (sortBy === "price-low") return a.price - b.price;

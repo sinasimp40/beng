@@ -32,7 +32,7 @@ export function accessTimestamp(value?: string | number | null): number | null {
 
 export type CreditSetupApp = "claude-code" | "claude-desktop" | "codex" | "opencode" | "roo-code";
 export const creditApps = (family: CreditFamily): CreditSetupApp[] => family === "claude" ? ["claude-desktop", "claude-code", "opencode", "roo-code"] : ["codex", "opencode", "roo-code"];
-export type CreditSetupInput = { origin: string; family: CreditFamily; app: CreditSetupApp; apiKey: string; models: string[]; model: string; opus: string; sonnet: string; haiku: string; gateway?: { openAiBaseUrl: string; anthropicBaseUrl: string } };
+export type CreditSetupInput = { origin: string; family: CreditFamily; app: CreditSetupApp; apiKey: string; models: string[]; model: string; opus: string; sonnet: string; haiku: string; gateway?: { openAiBaseUrl: string; anthropicBaseUrl: string }; branding?: "buybit" | "buybit-credit" };
 type SetupFile = { dir: string; file: string; content: string; ifMissing?: boolean };
 
 const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -47,6 +47,8 @@ export function buildCreditSetup(input: CreditSetupInput) {
   const choose = (value: string) => models.includes(value) ? value : models[0] || "YOUR_MODEL";
   const model = choose(input.model), opus = choose(input.opus), sonnet = choose(input.sonnet), haiku = choose(input.haiku);
   const apiKey = input.apiKey.trim() || "sk-YOUR_KEY";
+  const providerId = "buybit_credit";
+  const providerName = input.branding === "buybit" ? "BuyBit API" : "BuyBit Credit API";
   const openAiBaseUrl = input.gateway?.openAiBaseUrl || `${origin}/credit/v1`, anthropicBaseUrl = input.gateway?.anthropicBaseUrl || `${origin}/credit/anthropic`;
   const claudeImport = input.app === "claude-code" || input.app === "claude-desktop";
   let pkg = "", files: SetupFile[] = [], config = "", after = "";
@@ -62,12 +64,12 @@ export function buildCreditSetup(input: CreditSetupInput) {
     after = "In Claude Desktop, open Configure third-party inference, choose Import configuration, select this JSON file, then test the connection and apply your changes.";
   } else if (input.app === "codex") {
     pkg = "@openai/codex";
-    config = `model = ${JSON.stringify(model)}\nmodel_provider = "buybit_credit"\n\n[model_providers.buybit_credit]\nname = "BuyBit Credit API"\nbase_url = ${JSON.stringify(openAiBaseUrl)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(apiKey)}\n\n[features]\napps = false\n`;
+    config = `model = ${JSON.stringify(model)}\nmodel_provider = "${providerId}"\n\n[model_providers.${providerId}]\nname = "${providerName}"\nbase_url = ${JSON.stringify(openAiBaseUrl)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(apiKey)}\n\n[features]\napps = false\n`;
     files = [{ dir: ".codex", file: "config.toml", content: config }];
     after = "Open a new terminal and run codex.";
   } else if (input.app === "opencode") {
     pkg = "opencode-ai";
-    config = JSON.stringify({ $schema: "https://opencode.ai/config.json", provider: { buybit_credit: { npm: input.family === "claude" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible", name: "BuyBit Credit API", options: { baseURL: input.family === "claude" ? `${anthropicBaseUrl}/v1` : openAiBaseUrl, apiKey }, models: Object.fromEntries(models.map(id => [id, { name: id }])) } }, model: `buybit_credit/${model}` }, null, 2);
+    config = JSON.stringify({ $schema: "https://opencode.ai/config.json", provider: { [providerId]: { npm: input.family === "claude" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible", name: providerName, options: { baseURL: input.family === "claude" ? `${anthropicBaseUrl}/v1` : openAiBaseUrl, apiKey }, models: Object.fromEntries(models.map(id => [id, { name: id }])) } }, model: `${providerId}/${model}` }, null, 2);
     files = [{ dir: ".config/opencode", file: "opencode.json", content: config }];
     after = "Open a new terminal and run opencode.";
   } else {

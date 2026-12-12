@@ -1,3 +1,5 @@
+import { matchesProductSearch } from "./product-search";
+
 export type AdminProductFilterValues = {
   name: string;
   category: string | null;
@@ -13,8 +15,7 @@ export type AdminProductFilterState = {
 };
 
 export function matchesAdminProductFilters(product: AdminProductFilterValues, filters: AdminProductFilterState): boolean {
-  const query = filters.searchQuery.trim().toLocaleLowerCase();
-  const matchesSearch = !query || product.name.toLocaleLowerCase().includes(query) || (product.category || "").toLocaleLowerCase().includes(query);
+  const matchesSearch = matchesProductSearch(product, filters.searchQuery);
   const matchesCategory = filters.category === "all" || product.category === filters.category;
   const matchesStatus = filters.status === "all" || filters.status === "enabled" && product.enabled === 1 || filters.status === "disabled" && product.enabled === 0;
   const matchesHot = filters.hot === "all" || filters.hot === "hot" && product.isHot === 1 || filters.hot === "not_hot" && product.isHot === 0;

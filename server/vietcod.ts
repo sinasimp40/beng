@@ -315,10 +315,36 @@ export function vietcodDefaultPrice(pkg: VietcodPackage, rate = 26000): number {
   const usd = Number(pkg.priceUsd) || Number(pkg.priceVnd) / rate;
   return Number.isFinite(usd) && usd > 0 ? Math.max(0.01, Math.round(usd * 100) / 100) : 0.01;
 }
+export function normalizeVietcodDescription(description: string): string {
+  return description
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<br\s*\/?\s*>/gi, "\n")
+    .replace(/<\/(?:div|p|li|ul|ol|section|article|h[1-6]|tr|table)\s*>/gi, "\n")
+    .replace(/<(?:div|p|li|ul|ol|section|article|h[1-6]|tr|table)\b[^>]*>/gi, "\n")
+    .replace(/<\/(?:code|span|a|strong|b|em)\s*>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[\da-f]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos|nbsp);/gi, (entity, value: string) => {
+      if (value[0] === "#") {
+        const point = value[1]?.toLowerCase() === "x"
+          ? Number.parseInt(value.slice(2), 16)
+          : Number.parseInt(value.slice(1), 10);
+        return Number.isFinite(point) && point <= 0x10ffff ? String.fromCodePoint(point) : "\uFFFD";
+      }
+      const namedEntities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
+      return namedEntities[value.toLowerCase()] ?? entity;
+    })
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 export function vietcodProductDescription(pkg: VietcodPackage): string {
   const models = pkg.models.length ? "\n\nIncluded models: " + pkg.models.join(", ") + "." : "";
   const duration = pkg.period ? "\n\nPlan duration: " + pkg.period + "." : "";
-  return (pkg.description || pkg.name) + models + duration + "\n\nYour delivered API key uses the BuyBit API gateway. Configure it from the Developer Access page.";
+  const description = normalizeVietcodDescription(pkg.description || pkg.name);
+  return description + models + duration + "\n\nYour delivered API key uses the BuyBit API gateway. Configure it from the Developer Access page.";
 }
 export function vietcodProductName(pkg: VietcodPackage): string { return pkg.name.replace(/\s+/g, " ").trim(); }
 export function vietcodCategory(pkg: VietcodPackage): string { return pkg.group?.trim() || "AI Access"; }
