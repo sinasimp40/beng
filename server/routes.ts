@@ -1025,14 +1025,15 @@ async function syncVietcodProductsInternal() {
   for (const pkg of catalog.packages) {
     const current = existingByCode.get(pkg.code);
     const stock = vietcodPackageStock(balance.balanceVnd, pkg, vndPerUsd);
+    const normalizedDescription = current?.description ? normalizeVietcodDescription(current.description) : undefined;
     const product = current
       ? await storage.updateProduct(current.id, {
           // Once an administrator has reviewed an imported item, never replace
           // their title, description, category, image, price, or enabled flag.
           // Sync only provider-owned availability fields.
           stock,
-          ...(current.description && /<\/?(?:div|span|p|ul|ol|li|table|section|article|h[1-6])\b/i.test(current.description)
-            ? { description: normalizeVietcodDescription(current.description) }
+          ...(normalizedDescription !== undefined && normalizedDescription !== current.description
+            ? { description: normalizedDescription }
             : {}),
           fulfillmentProvider: "vietcod",
           providerPackageCode: pkg.code,

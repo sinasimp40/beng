@@ -34,6 +34,14 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(normalizeVietcodDescription("Unlimited &amp; ready&#x20;to use"), "Unlimited & ready to use");
   });
 
+  it("rewrites upstream gateway URLs in product descriptions to BuyBit wording", () => {
+    const description = normalizeVietcodDescription(
+      "Access models via https://router.vietcod.com/v1 with unlimited tokens, including https://api.vietcod.com/setup-claude."
+    );
+    assert.match(description, /the BuyBit API gateway with unlimited tokens/);
+    assert.doesNotMatch(description, /vietcod\.com/i);
+  });
+
   it("uses normalized catalog descriptions in new product details", () => {
     const [pkg] = normalizeVietcodCatalog({ products: [{
       product_id: "catalog-item",

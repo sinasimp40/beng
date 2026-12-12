@@ -324,6 +324,10 @@ export function normalizeVietcodDescription(description: string): string {
     .replace(/<(?:div|p|li|ul|ol|section|article|h[1-6]|tr|table)\b[^>]*>/gi, "\n")
     .replace(/<\/(?:code|span|a|strong|b|em)\s*>/gi, " ")
     .replace(/<[^>]*>/g, "")
+    .replace(/https?:\/\/router\.vietcod\.com\/v1\/?/gi, "the BuyBit API gateway")
+    .replace(/https?:\/\/[^\s<>()]*vietcod\.com[^\s<>()]*/gi, "the BuyBit API gateway")
+    .replace(/\brouter\.vietcod\.com\/v1\/?/gi, "the BuyBit API gateway")
+    .replace(/\b(?:router|usage|api)\.vietcod\.com\b/gi, "the BuyBit API gateway")
     .replace(/&(#x[\da-f]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos|nbsp);/gi, (entity, value: string) => {
       if (value[0] === "#") {
         const point = value[1]?.toLowerCase() === "x"
