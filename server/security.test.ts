@@ -19,7 +19,7 @@ const { getTableName } = await import("drizzle-orm");
 const { nowPaymentsService } = await import("./nowpayments");
 const { emailService } = await import("./email");
 const { hashPassword } = await import("./auth");
-const { apiLimiter, authLimiter, creditTopupLimiter, globalLimiter, imageUploadLimiter, imageUploadRateLimitKey, isImageUploadRequest, sharedRateLimitSkipsImageUpload, paymentLimiter } = await import("./security");
+const { accessGatewayLimiter, accessGatewayRateLimitKey, apiLimiter, apiRateLimitKey, authLimiter, creditTopupLimiter, globalLimiter, imageUploadLimiter, imageUploadRateLimitKey, isAccessGatewayRequest, isApiRateLimitExempt, isImageUploadRequest, sharedRateLimitSkipsImageUpload, paymentLimiter } = await import("./security");
 const { sendOrderNotification } = await import("./services/telegramService");
 
 const people = new Map<string, User>();
@@ -210,6 +210,13 @@ describe("public inventory and admin authorization", () => {
     assert.equal(sharedRateLimitSkipsImageUpload(uploadRequest), true);
     assert.equal(imageUploadRateLimitKey(uploadRequest), "admin:admin");
     assert.notEqual(imageUploadRateLimitKey({ ...uploadRequest, verifiedUser: { id: "other-admin", role: "admin" } }), "admin:admin");
+    assert.equal(apiRateLimitKey(uploadRequest), "user:admin");
+    assert.notEqual(apiRateLimitKey({ ...uploadRequest, verifiedUser: { id: "second-admin", role: "admin" } }), "user:admin");
+    assert.equal(isApiRateLimitExempt({ ...uploadRequest, originalUrl: "/api/payments/ipn" } as any), true);
+    const gatewayRequest = { path: "/v1/responses", headers: { authorization: "Bearer sk-model-key" }, ip: "203.0.113.4" } as any;
+    assert.equal(isAccessGatewayRequest(gatewayRequest), true);
+    assert.match(accessGatewayRateLimitKey(gatewayRequest), /^key:[a-f0-9]{64}$/);
+    assert.notEqual(accessGatewayRateLimitKey(gatewayRequest), accessGatewayRateLimitKey({ ...gatewayRequest, headers: { authorization: "Bearer sk-other-key" } }));
 
     const response = await request("/api/admin/images/upload", {
       method: "POST", token: admin, headers: { "Content-Type": "application/octet-stream" },

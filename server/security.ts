@@ -1,4 +1,5 @@
 import type { Express, Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import helmet from "helmet";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import hpp from "hpp";
@@ -76,14 +77,47 @@ export function sharedRateLimitSkipsImageUpload(req: Request): boolean {
   return isImageUploadRequest(req);
 }
 
+export function isAccessGatewayRequest(req: Request): boolean {
+  return req.path.startsWith("/v1/") || req.path.startsWith("/codex-6/") ||
+    req.path.startsWith("/credit/v1/") || req.path.startsWith("/credit/codex-6/") ||
+    req.path.startsWith("/sub/v1/") || req.path.startsWith("/sub/codex-6/") ||
+    req.path.startsWith("/vietcod/v1/") || req.path.startsWith("/vietcod/codex-6/") ||
+    req.path.startsWith("/api/access/v1/");
+}
+
+export function isGlobalRateLimitExempt(req: Request): boolean {
+  return req.path === "/api" || req.path.startsWith("/api/") || isAccessGatewayRequest(req) ||
+    req.path.startsWith("/assets") || req.path.startsWith("/@") || req.path.endsWith(".js") ||
+    req.path.endsWith(".css") || req.path.startsWith("/vite-hmr") || req.path.startsWith("/ws/");
+}
+
+export function isApiRateLimitExempt(req: Request): boolean {
+  const path = req.originalUrl.split("?", 1)[0];
+  return isImageUploadRequest(req) || isAccessGatewayRequest(req) || path === "/api/payments/ipn";
+}
+
+export function apiRateLimitKey(req: Request): string {
+  const userId = (req as Request & { verifiedUser?: { id?: string } }).verifiedUser?.id;
+  return userId ? "user:" + userId : "ip:" + ipKeyGenerator(req.ip || "unknown");
+}
+
+export function accessGatewayRateLimitKey(req: Request): string {
+  const authorization = typeof req.headers.authorization === "string"
+    ? req.headers.authorization.replace(/^Bearer\s+/i, "").trim()
+    : "";
+  const headerKey = req.headers["x-api-key"] || req.headers["x-goog-api-key"];
+  const apiKey = authorization || headerKey;
+  return typeof apiKey === "string" && apiKey
+    ? "key:" + createHash("sha256").update(apiKey).digest("hex")
+    : "ip:" + ipKeyGenerator(req.ip || "unknown");
+}
+
 export const globalLimiter = rateLimit({
   ...rateLimitOptions,
   windowMs: 15 * 60 * 1000,
   max: 1000,
   message: { error: "Too many requests, please try again later." },
-  skip: (req: Request) => {
-    return sharedRateLimitSkipsImageUpload(req) || req.path.startsWith("/assets") || req.path.startsWith("/@") || req.path.endsWith(".js") || req.path.endsWith(".css") || req.path.startsWith("/vite-hmr") || req.path.startsWith("/ws/");
-  },
+  skip: isGlobalRateLimitExempt,
 });
 
 // Tightened to limit CPU-DoS via repeated scrypt hashing. 10 attempts per IP
@@ -101,8 +135,18 @@ export const apiLimiter = rateLimit({
   ...rateLimitOptions,
   windowMs: 1 * 60 * 1000,
   max: 300,
+  keyGenerator: apiRateLimitKey,
   message: { error: "Too many API requests. Please slow down." },
-  skip: sharedRateLimitSkipsImageUpload,
+  skip: isApiRateLimitExempt,
+});
+
+export const accessGatewayLimiter = rateLimit({
+  ...rateLimitOptions,
+  windowMs: 1 * 60 * 1000,
+  max: 6000,
+  keyGenerator: accessGatewayRateLimitKey,
+  message: { error: "Too many gateway requests. Please slow down." },
+  skip: (req: Request) => !isAccessGatewayRequest(req),
 });
 
 export const imageUploadLimiter = rateLimit({
@@ -157,8 +201,6 @@ export function setupSecurity(app: Express) {
   app.use(hpp());
 
   app.use(globalLimiter);
-
-  app.use("/api", apiLimiter);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader("X-Content-Type-Options", "nosniff");

@@ -25,7 +25,7 @@ import { naturalProductCompare } from "@shared/product-sort";
 import { isStorefrontProduct, toPublicProduct, toAdminProduct, fromAdminProductInput, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
-import { authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
+import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
 
@@ -1349,6 +1349,12 @@ export async function registerRoutes(
       res.status(503).json({ error: "Account verification is temporarily unavailable" });
     }
   });
+
+  // Apply the API budget after resolving an account so signed-in users have
+  // independent limits even when they share a network address.
+  app.use("/api", apiLimiter);
+  // Customer model traffic has its own high per-key budget.
+  app.use(accessGatewayLimiter);
 
   // Authentication endpoints
   app.post("/api/auth/register", requireSameOriginBrowserMutation, authLimiter, checkBruteForce, async (req, res) => {
