@@ -406,12 +406,12 @@ describe("sessions and private WebSockets", () => {
 });
 
 describe("notification content safety", () => {
-  it("sends order details without exposing delivered credentials in Telegram", async t => {
+  it("includes delivered credentials in completed order notifications sent to the admin channel", async t => {
     let sent: any;
     t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => { sent = JSON.parse(String(init.body)); return Response.json({ ok: true }); });
     const result = await sendOrderNotification("test-token", "test-channel", { orderId: "<b>untrusted</b>", productName: "Product & credits", quantity: 1, totalAmount: 1.5, status: "completed", email: "customer@example.test", sentStock: "<secret>&credential", payCurrency: "xrp", ipAddress: "203.0.113.9", country: "PH" } as Order, true);
     assert.equal(result.success, true); assert.equal(sent.parse_mode, undefined);
-    assert.match(sent.text, /ORDER STATUS UPDATE/); assert.match(sent.text, /COMPLETED/); assert.match(sent.text, /Digital delivery completed/); assert.ok(!sent.text.includes("<secret>&credential"));
+    assert.match(sent.text, /ORDER STATUS UPDATE/); assert.match(sent.text, /COMPLETED/); assert.match(sent.text, /DELIVERED ITEMS/); assert.ok(sent.text.includes("<secret>&credential"));
     assert.match(sent.text, /IP: 203\.0\.113\.9/); assert.match(sent.text, /Country: PH/);
     await sendOrderNotification("test-token", "test-channel", { orderId: "admin", quantity: 1, totalAmount: 1, status: "pending", ipAddress: null, country: null } as Order);
     assert.ok(!sent.text.includes("IP:")); assert.ok(!sent.text.includes("Country:"));

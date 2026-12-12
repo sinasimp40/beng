@@ -4,7 +4,7 @@ import { sendOrderNotification } from "./telegramService";
 import type { Order } from "@shared/schema";
 
 describe("Telegram order payment labels", () => {
-  it("never includes delivered credentials in Telegram order notifications", async () => {
+  it("includes the delivered item in completed Telegram order notifications", async () => {
     const originalFetch = globalThis.fetch;
     let message = "";
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -24,9 +24,34 @@ describe("Telegram order payment labels", () => {
       } as Order, true);
 
       assert.equal(result.success, true);
-      assert.match(message, /Digital delivery completed/);
+      assert.match(message, /DELIVERED ITEMS/);
+      assert.ok(message.includes("sk-secret-customer-api-key"));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not include delivered items before an order is completed", async () => {
+    const originalFetch = globalThis.fetch;
+    let message = "";
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      message = JSON.parse(String(init?.body)).text;
+      return { ok: true, json: async () => ({ ok: true }) } as Response;
+    }) as typeof fetch;
+
+    try {
+      const result = await sendOrderNotification("test-token", "test-chat", {
+        orderId: "ORDER-PENDING-TEST",
+        productName: "API access",
+        quantity: 1,
+        totalAmount: 1.53,
+        status: "fulfillment_failed",
+        sentStock: "sk-secret-customer-api-key",
+      } as Order, true);
+
+      assert.equal(result.success, true);
+      assert.doesNotMatch(message, /DELIVERED ITEMS/);
       assert.doesNotMatch(message, /sk-secret-customer-api-key/);
-      assert.doesNotMatch(message, /DELIVERED STOCK/);
     } finally {
       globalThis.fetch = originalFetch;
     }
