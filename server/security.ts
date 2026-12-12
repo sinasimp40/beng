@@ -61,13 +61,28 @@ const rateLimitOptions = {
   validate: { trustProxy: false, xForwardedForHeader: false },
 };
 
+export function isImageUploadRequest(req: Request): boolean {
+  if (req.method !== "POST") return false;
+  const path = req.originalUrl.split("?", 1)[0];
+  return path === "/api/admin/images" || path === "/api/admin/images/upload";
+}
+
+export function imageUploadRateLimitKey(req: Request): string {
+  const userId = (req as Request & { verifiedUser?: { id?: string } }).verifiedUser?.id;
+  return userId ? `admin:${userId}` : `ip:${ipKeyGenerator(req.ip || "unknown")}`;
+}
+
+export function sharedRateLimitSkipsImageUpload(req: Request): boolean {
+  return isImageUploadRequest(req);
+}
+
 export const globalLimiter = rateLimit({
   ...rateLimitOptions,
   windowMs: 15 * 60 * 1000,
   max: 1000,
   message: { error: "Too many requests, please try again later." },
   skip: (req: Request) => {
-    return req.path.startsWith("/assets") || req.path.startsWith("/@") || req.path.endsWith(".js") || req.path.endsWith(".css") || req.path.startsWith("/vite-hmr") || req.path.startsWith("/ws/");
+    return sharedRateLimitSkipsImageUpload(req) || req.path.startsWith("/assets") || req.path.startsWith("/@") || req.path.endsWith(".js") || req.path.endsWith(".css") || req.path.startsWith("/vite-hmr") || req.path.startsWith("/ws/");
   },
 });
 
@@ -87,6 +102,15 @@ export const apiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
   max: 300,
   message: { error: "Too many API requests. Please slow down." },
+  skip: sharedRateLimitSkipsImageUpload,
+});
+
+export const imageUploadLimiter = rateLimit({
+  ...rateLimitOptions,
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyGenerator: imageUploadRateLimitKey,
+  message: { error: "Too many image uploads. Please wait before trying again." },
 });
 
 export const paymentLimiter = rateLimit({

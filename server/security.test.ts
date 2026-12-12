@@ -19,7 +19,7 @@ const { getTableName } = await import("drizzle-orm");
 const { nowPaymentsService } = await import("./nowpayments");
 const { emailService } = await import("./email");
 const { hashPassword } = await import("./auth");
-const { authLimiter, paymentLimiter, creditTopupLimiter } = await import("./security");
+const { apiLimiter, authLimiter, creditTopupLimiter, globalLimiter, imageUploadLimiter, imageUploadRateLimitKey, isImageUploadRequest, sharedRateLimitSkipsImageUpload, paymentLimiter } = await import("./security");
 const { sendOrderNotification } = await import("./services/telegramService");
 
 const people = new Map<string, User>();
@@ -179,6 +179,7 @@ beforeEach(() => {
   people.clear(); inventory.clear(); orderRows.clear(); itemRows.clear();
   gatewayCalls = 0; stockClaims = 0; statusOverride = {};
   authLimiter.resetKey("127.0.0.1"); paymentLimiter.resetKey("127.0.0.1"); creditTopupLimiter.resetKey("user:customer");
+  apiLimiter.resetKey("127.0.0.1"); globalLimiter.resetKey("127.0.0.1"); imageUploadLimiter.resetKey("admin:admin");
   for (const [id, email, role] of [["customer", "customer@example.test", "user"], ["admin", "admin@example.test", "admin"], ["other", "other@example.test", "user"]]) {
     people.set(id, { id, email, role, password: passwordHash, banned: 0, creditBalanceCents: 0, ipAddress: null, country: null, lastSeenAt: null, createdAt: new Date().toISOString() });
   }
@@ -200,6 +201,24 @@ after(async () => {
 });
 
 describe("public inventory and admin authorization", () => {
+  it("keeps image uploads out of shared IP limits and limits them per authenticated admin", async () => {
+    const admin = await login("admin@example.test");
+    const user = { id: "admin", role: "admin" };
+    const uploadRequest = { method: "POST", path: "/api/admin/images/upload", originalUrl: "/api/admin/images/upload?source=product", verifiedUser: user } as any;
+
+    assert.equal(isImageUploadRequest(uploadRequest), true);
+    assert.equal(sharedRateLimitSkipsImageUpload(uploadRequest), true);
+    assert.equal(imageUploadRateLimitKey(uploadRequest), "admin:admin");
+    assert.notEqual(imageUploadRateLimitKey({ ...uploadRequest, verifiedUser: { id: "other-admin", role: "admin" } }), "admin:admin");
+
+    const response = await request("/api/admin/images/upload", {
+      method: "POST", token: admin, headers: { "Content-Type": "application/octet-stream" },
+      body: Buffer.from("invalid-image"),
+    });
+    assert.equal(response.response.status, 400);
+    assert.notEqual(response.body.error, "Too many requests, please try again later.");
+  });
+
   it("rejects cross-origin login, top-up, and admin mutations in production", async () => {
     const admin = await login("admin@example.test");
     const originalNodeEnv = process.env.NODE_ENV;

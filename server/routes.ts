@@ -25,7 +25,7 @@ import { naturalProductCompare } from "@shared/product-sort";
 import { isStorefrontProduct, toPublicProduct, toAdminProduct, fromAdminProductInput, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
-import { authLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
+import { authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
 
@@ -2605,7 +2605,7 @@ export async function registerRoutes(
   app.get("/api/admin/images", requireAdmin, async (_req, res) => {
     try { res.json(await listUploadedImages()); } catch (error) { console.error("Image list failed:", error); res.status(500).json({ error: "Could not load image library" }); }
   });
-  app.post("/api/admin/images", requireAdmin, async (req, res) => {
+  app.post("/api/admin/images", requireAdmin, imageUploadLimiter, async (req, res) => {
     try {
       const input = z.object({ dataUrl: z.string().min(32), fileName: z.string().max(255).optional() }).parse(req.body);
       res.status(201).json(await saveUploadedImage(input.dataUrl));
@@ -2613,7 +2613,7 @@ export async function registerRoutes(
   });
   // Stream binary uploads to disk so the application does not impose an image
   // size cap or buffer the request body in Express before upload completes.
-  app.post("/api/admin/images/upload", requireAdmin, async (req, res) => {
+  app.post("/api/admin/images/upload", requireAdmin, imageUploadLimiter, async (req, res) => {
     try {
       res.status(201).json(await saveUploadedImageStream(req));
     } catch (error: any) { res.status(400).json({ error: error.message || "Image upload failed" }); }
