@@ -349,14 +349,14 @@ export function ProductTable({
                             Hidden
                           </Badge>
                         )}
-                        {product.fulfillmentProvider === "mirai" && (
+                        {product.fulfillmentProvider === "token-access" && (
                           <Badge variant="outline" className={product.providerAvailable === 0 ? "text-amber-500 border-amber-500/30 text-[10px]" : "text-cyan-500 border-cyan-500/30 text-[10px]"}>
-                            {product.providerAvailable === 0 ? "Mirai unavailable" : "Mirai"}
+                            {product.providerAvailable === 0 ? "Token access unavailable" : "Token access"}
                           </Badge>
                         )}
-                        {product.fulfillmentProvider === "vietcod" && (
+                        {product.fulfillmentProvider === "unlimited-access" && (
                           <Badge variant="outline" className={product.providerAvailable === 0 ? "text-amber-500 border-amber-500/30 text-[10px]" : "text-emerald-500 border-emerald-500/30 text-[10px]"}>
-                            {product.providerAvailable === 0 ? "VietCod unavailable" : "VietCod"}
+                            {product.providerAvailable === 0 ? "Unlimited access unavailable" : "Unlimited access"}
                           </Badge>
                         )}
                       </div>

@@ -162,8 +162,8 @@ export async function getMiraiSubGatewayStatus(): Promise<{ status: "operational
   try {
     const response = await fetch(`${GATEWAY_ORIGIN}/v1/models`, { headers: { Accept: "application/json", "User-Agent": "BuyBit-Status-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(5000) });
     const json: unknown = await response.json().catch(() => null);
-    if (response.status === 429) return { status: "degraded", message: "Credit API gateway is rate-limited", configured: true };
-    if ((response.status === 401 && z.object({ code: z.literal("API_KEY_REQUIRED") }).safeParse(json).success) || response.ok && json !== null) return { status: "operational", message: "Credit API gateway is reachable; model availability may vary", configured: true };
-    return { status: response.status === 403 ? "degraded" : "down", message: "Credit API gateway is unavailable", configured: true };
-  } catch { return { status: "down", message: "Credit API gateway is unreachable or timed out", configured: true }; }
+    if (response.status === 429) return { status: "degraded", message: "Credit access is rate-limited", configured: true };
+    if ((response.status === 401 && z.object({ code: z.literal("API_KEY_REQUIRED") }).safeParse(json).success) || response.ok && json !== null) return { status: "operational", message: "Credit access is available; model availability may vary", configured: true };
+    return { status: response.status === 403 ? "degraded" : "down", message: "Credit access is unavailable", configured: true };
+  } catch { return { status: "down", message: "Credit access is unreachable or timed out", configured: true }; }
 }

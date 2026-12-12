@@ -199,7 +199,7 @@ export function MailMarketing() {
   }, [recipientData?.page, recipientPage]);
 
   const availableProducts = useMemo(() => products
-    .filter(product => product.enabled === 1 && !(["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0))
+    .filter(product => product.enabled === 1 && !(["token-access", "unlimited-access"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0))
     .sort(naturalProductCompare), [products]);
 
   const saveMutation = useMutation({

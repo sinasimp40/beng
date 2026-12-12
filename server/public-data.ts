@@ -15,6 +15,28 @@ export function toPublicProduct(product: ProductWithVariants): Record<string, un
   };
 }
 
+export function toAdminProduct(product: ProductWithVariants): Record<string, unknown> {
+  const accessProvider = product.fulfillmentProvider === "mirai"
+    ? "token-access"
+    : product.fulfillmentProvider === "vietcod"
+      ? "unlimited-access"
+      : product.fulfillmentProvider;
+  return {
+    ...product,
+    fulfillmentProvider: accessProvider,
+    ...(product.variants?.length ? { variants: product.variants.map(toAdminProduct) } : {}),
+  };
+}
+
+export function fromAdminProductInput<T extends { fulfillmentProvider?: string | null }>(product: T): T {
+  const fulfillmentProvider = product.fulfillmentProvider === "token-access"
+    ? "mirai"
+    : product.fulfillmentProvider === "unlimited-access"
+      ? "vietcod"
+      : product.fulfillmentProvider;
+  return { ...product, fulfillmentProvider };
+}
+
 export function toCustomerOrder(order: Order, items?: OrderItem[]) {
   return {
     id: order.id, orderId: order.orderId, productId: order.productId,

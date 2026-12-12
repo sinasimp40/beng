@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
 const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, normalizeVietcodCatalog, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock } = await import("./vietcod");
-const { buildVietcodClaudeCodeSettings, buildVietcodClaudeDesktopConfig, buildVietcodSetup, vietcodBaseUrls, vietcodSetupApps } = await import("../shared/vietcod-access");
+const { buildUnlimitedClaudeCodeSettings, buildUnlimitedClaudeDesktopConfig, buildUnlimitedSetup, unlimitedBaseUrls, unlimitedSetupApps } = await import("../shared/unlimited-access");
 
 describe("VietCod catalog and order helpers", () => {
   it("normalizes nested packages and preserves models, duration, and upstream availability", () => {
@@ -52,6 +52,17 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(isVietcodOrderDeliverable({ ...sandbox, isSandbox: false, credentials: undefined }), false);
   });
 
+  it("does not deliver a provider key unless the provider reports a recognized success state", () => {
+    for (const status of ["pending", "processing", "created", "queued", "awaiting_payment", "unknown", "not-completed"]) {
+      const order = normalizeVietcodOrder({ status, credentials: { api_key: "sk-provider-key" } });
+      assert.equal(isVietcodOrderDeliverable(order), false, status);
+    }
+    for (const status of ["completed", "fulfilled", "success", "processing-complete", "processing complete", "issued"]) {
+      const order = normalizeVietcodOrder({ status, credentials: { api_key: "sk-provider-key" } });
+      assert.equal(isVietcodOrderDeliverable(order), true, status);
+    }
+  });
+
   it("maps the published usage dashboard response without returning request IPs or the full key", () => {
     const usage = normalizeVietcodUsage({
       planName: "Codex API", isActive: true, expiresAt: "2027-01-10T00:00:00.000Z", totalRequests: 12,
@@ -60,7 +71,7 @@ describe("VietCod catalog and order helpers", () => {
       recentRequests: [{ model: "Claude-Opus", promptTokens: 10, completionTokens: 5, timestamp: "2026-12-10T00:00:00.000Z", status: "success", ip: "192.0.2.1" }],
     }, "sk-test-redge0-secret");
 
-    assert.equal(usage.provider, "vietcod");
+    assert.equal(usage.provider, "unlimited");
     assert.equal(usage.state, "active");
     assert.equal(usage.plan, "Codex API");
     assert.equal(usage.quota_total, 50_000_000);
@@ -124,53 +135,53 @@ describe("VietCod catalog and order helpers", () => {
   });
 
   it("uses separate BuyBit OpenAI and Anthropic gateway paths", () => {
-    assert.deepEqual(vietcodBaseUrls("https://buybit.cloud/"), {
+    assert.deepEqual(unlimitedBaseUrls("https://buybit.cloud/"), {
       openAi: "https://buybit.cloud/v1",
       anthropic: "https://buybit.cloud/anthropic",
     });
   });
 
   it("builds protocol-specific Quick Setup configs on generic BuyBit URLs", () => {
-    assert.deepEqual(vietcodSetupApps("messages"), ["claude-desktop", "claude-code", "opencode", "roo-code"]);
-    assert.deepEqual(vietcodSetupApps("responses"), ["codex", "api"]);
-    assert.deepEqual(vietcodSetupApps("chat-completions"), ["opencode", "roo-code", "api"]);
-    assert.deepEqual(vietcodSetupApps("videos"), ["api"]);
+    assert.deepEqual(unlimitedSetupApps("messages"), ["claude-desktop", "claude-code", "opencode", "roo-code"]);
+    assert.deepEqual(unlimitedSetupApps("responses"), ["codex", "api"]);
+    assert.deepEqual(unlimitedSetupApps("chat-completions"), ["opencode", "roo-code", "api"]);
+    assert.deepEqual(unlimitedSetupApps("videos"), ["api"]);
 
-    const desktop = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-desktop", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    const desktop = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-desktop", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
     const desktopJson = JSON.parse(desktop.config);
     assert.equal(desktopJson.inference.baseUrl, "https://buybit.cloud/anthropic");
     assert.equal(desktopJson.hasCompletedOnboarding, true);
     assert.equal(desktopJson.models.discoveryEnabled, true);
 
-    const claudeCli = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-code", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    const claudeCli = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "messages", endpoint: "/v1/messages", app: "claude-code", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
     assert.match(claudeCli.config, /https:\/\/buybit\.cloud\/anthropic/);
     assert.doesNotMatch(claudeCli.commands.powershell, /vietcod/i);
 
-    const opencode = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "messages", app: "opencode", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
+    const opencode = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "messages", app: "opencode", apiKey: "sk-test", models: ["Claude-Opus"], model: "Claude-Opus" });
     const openCodeJson = JSON.parse(opencode.config);
     assert.equal(openCodeJson.provider.buybit_credit.options.baseURL, "https://buybit.cloud/anthropic/v1");
     assert.equal(openCodeJson.model, "buybit_credit/Claude-Opus");
 
-    const deepseek = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "chat-completions", endpoint: "/v1/chat/completions", app: "api", apiKey: "sk-test", models: ["deepseek-v4.1"], model: "deepseek-v4.1" });
+    const deepseek = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "chat-completions", endpoint: "/v1/chat/completions", app: "api", apiKey: "sk-test", models: ["deepseek-v4.1"], model: "deepseek-v4.1" });
     assert.match(deepseek.config, /https:\/\/buybit\.cloud\/v1\/chat\/completions/);
     assert.match(deepseek.config, /Model ID: deepseek-v4\.1/);
     assert.match(deepseek.config, /deepseek-v4\.1/);
     assert.doesNotMatch(deepseek.config, /vietcod/i);
 
-    const video = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "videos", endpoint: "/v1/videos/generations", app: "api", apiKey: "sk-test", models: ["muse-video"], model: "muse-video" });
+    const video = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "videos", endpoint: "/v1/videos/generations", app: "api", apiKey: "sk-test", models: ["muse-video"], model: "muse-video" });
     assert.match(video.config, /https:\/\/buybit\.cloud\/v1\/videos\/generations/);
     assert.match(video.config, /Model ID: muse-video/);
     assert.doesNotMatch(video.config, /"messages"/);
   });
   it("keeps provider names and upstream domains out of customer setup fallback", () => {
-    const result = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "unknown", app: "api", apiKey: "sk-test", models: [], model: "YOUR_MODEL" });
+    const result = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "unknown", app: "api", apiKey: "sk-test", models: [], model: "YOUR_MODEL" });
     assert.match(result.config, /Setup details unavailable/);
     assert.match(result.config, /contact support/);
     assert.doesNotMatch(result.config, /vietcod|miraiapi|miraisub|router\.vietcod|usage\.vietcod/i);
     assert.equal(result.path, "Setup details unavailable");
   });
   it("generates OS-specific Codex setup commands for the BuyBit gateway", () => {
-    const setup = buildVietcodSetup({ origin: "https://buybit.cloud", protocol: "responses", endpoint: "/v1/responses", app: "codex", apiKey: "sk-test", models: ["codex-6"], model: "codex-6" });
+    const setup = buildUnlimitedSetup({ origin: "https://buybit.cloud", protocol: "responses", endpoint: "/v1/responses", app: "codex", apiKey: "sk-test", models: ["codex-6"], model: "codex-6" });
     assert.equal(setup.installer, true);
     assert.match(setup.config, /https:\/\/buybit\.cloud\/v1/);
     assert.match(setup.config, /codex-6/);
@@ -208,7 +219,7 @@ describe("VietCod catalog and order helpers", () => {
     assert.deepEqual((usage.setup as { models: string[] }).models, ["deepseek-v4.1", "deepseek-v4.2"]);
   });
   it("generates Claude setup with key-specific models and discovery enabled for Desktop", () => {
-    const settings = JSON.parse(buildVietcodClaudeCodeSettings({
+    const settings = JSON.parse(buildUnlimitedClaudeCodeSettings({
       baseUrl: "https://buybit.cloud/anthropic", apiKey: "sk-vietcod-key",
       opus: "Claude-Opus", sonnet: "Claude-Sonnet", haiku: "Claude-Fable",
     }));
@@ -217,7 +228,7 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "Claude-Sonnet");
     assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "Claude-Fable");
 
-    const desktop = JSON.parse(buildVietcodClaudeDesktopConfig("https://buybit.cloud/anthropic", "sk-vietcod-key"));
+    const desktop = JSON.parse(buildUnlimitedClaudeDesktopConfig("https://buybit.cloud/anthropic", "sk-vietcod-key"));
     assert.equal(desktop.inference.baseUrl, "https://buybit.cloud/anthropic");
     assert.equal(desktop.inference.credential.apiKey, "sk-vietcod-key");
     assert.equal(desktop.models.discoveryEnabled, true);

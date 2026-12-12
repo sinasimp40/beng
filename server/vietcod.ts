@@ -367,15 +367,11 @@ export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrd
     raw: source,
   };
 }
-const VIETCOD_FAILURE_STATUSES = new Set(["fail", "failed", "failure", "cancel", "cancelled", "canceled", "cancelling", "canceling", "reject", "rejected", "refund", "refunded", "refunding", "void", "decline", "declined", "error"]);
+const VIETCOD_SUCCESS_STATUSES = new Set(["complete", "completed", "fulfilled", "success", "successful", "issued", "processing-complete"]);
 export function isVietcodOrderDeliverable(order: Pick<VietcodOrderResult, "status" | "credentials" | "isSandbox">): boolean {
   if (order.isSandbox) return false;
-  const statusWords = order.status.toLowerCase().split(/[^a-z0-9]+/);
-  if (statusWords.some(word => VIETCOD_FAILURE_STATUSES.has(word))) return false;
-  // Some successful orders return a provisioned key with a provider-specific
-  // status label. The key is the purchased item, so accept it unless the
-  // provider explicitly reports a terminal failure state.
-  return Boolean(order.credentials?.apiKey.trim());
+  const normalizedStatus = order.status.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
+  return VIETCOD_SUCCESS_STATUSES.has(normalizedStatus) && Boolean(order.credentials?.apiKey.trim());
 }
 export function vietcodKeyHash(apiKey: string): string { return createHash("sha256").update(apiKey.trim()).digest("hex"); }
 function safeHistory(value: unknown): Record<string, unknown>[] {
@@ -399,7 +395,7 @@ export function normalizeVietcodUsage(data: Record<string, unknown>, apiKey: str
   const inferredSetup = storedSetup || deriveVietcodSetupProfile({ productName: usageHint, models: liveModels });
   const setup = vietcodPublicSetup(inferredSetup, liveModels);
   return {
-    provider: "vietcod", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
+    provider: "unlimited", state: data.isActive === true ? "active" : "inactive", status: data.isActive === true ? "active" : "inactive",
     plan: stringFrom(data, ["planName"]), expires_at: data.expiresAt,
     quota_total: totalQuota, quota_remaining: remaining, unlimited: quota.isUnlimitedAll === true,
     requests_24h: undefined, total_requests: totalRequests, hide_requests_log: data.hideRequestsLog === true,
@@ -446,15 +442,15 @@ export async function forwardVietcodAnthropicApi(path: string, init: RequestInit
   return fetch(GATEWAY_ORIGIN + value, { ...init, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
 }
 export async function getVietcodGatewayStatus(): Promise<{ status: "operational" | "degraded" | "down" | "unconfigured"; message: string; configured: boolean }> {
-  if (!await vietcodConfigured()) return { status: "unconfigured", message: "Unlimited AI API is not configured", configured: false };
+  if (!await vietcodConfigured()) return { status: "unconfigured", message: "Unlimited AI access is not configured", configured: false };
   try {
     const response = await fetch(GATEWAY_URL + "/models", { headers: { Accept: "application/json", "User-Agent": "BuyBit-Status-Check/1.0" }, redirect: "error", signal: AbortSignal.timeout(5000) });
     const body = await response.json().catch(() => null);
-    if (response.status === 429) return { status: "degraded", message: "Unlimited AI API is rate-limited", configured: true };
-    if (response.status >= 500 || response.status === 404) return { status: "down", message: "Unlimited AI API is unavailable", configured: true };
-    if (response.status === 401 || response.ok && body !== null) return { status: "operational", message: "Unlimited AI API is reachable", configured: true };
-    if (response.status === 403) return { status: "degraded", message: "Unlimited AI API is temporarily restricted", configured: true };
-    return { status: "degraded", message: "Unlimited AI API returned an unexpected response", configured: true };
-  } catch { return { status: "down", message: "Unlimited AI API is unreachable or timed out", configured: true }; }
+    if (response.status === 429) return { status: "degraded", message: "Unlimited AI access is rate-limited", configured: true };
+    if (response.status >= 500 || response.status === 404) return { status: "down", message: "Unlimited AI access is unavailable", configured: true };
+    if (response.status === 401 || response.ok && body !== null) return { status: "operational", message: "Unlimited AI access is reachable", configured: true };
+    if (response.status === 403) return { status: "degraded", message: "Unlimited AI access is temporarily restricted", configured: true };
+    return { status: "degraded", message: "Unlimited AI access returned an unexpected response", configured: true };
+  } catch { return { status: "down", message: "Unlimited AI access is unreachable or timed out", configured: true }; }
 }
 export function newVietcodIdempotencyKey() { return "store-" + randomUUID(); }

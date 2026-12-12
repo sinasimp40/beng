@@ -36,7 +36,7 @@ const SERVICE_CONFIG: Record<string, { label: string; icon: typeof Server; descr
   payment: { label: "Payment Gateway", icon: CreditCard, description: "Cryptocurrency payment processing service" },
   tokenApi: { label: "Token API", icon: KeyRound, description: "Token-based AI access API availability" },
   creditApi: { label: "Credits API", icon: WalletCards, description: "Credit-based AI access API availability" },
-  additionalApi: { label: "Unlimited AI API", icon: Activity, description: "Unlimited AI access gateway availability" },
+  additionalApi: { label: "Unlimited AI Access", icon: Activity, description: "Unlimited AI access availability" },
   database: { label: "Database", icon: Database, description: "PostgreSQL database for data storage" },
   email: { label: "Email Service", icon: Mail, description: "SMTP email delivery service" },
   websocket: { label: "Live Updates", icon: Wifi, description: "Real-time WebSocket connections" },

@@ -43,9 +43,8 @@ export async function sendOrderNotification(
     }
     
     if (order.status === 'completed' && order.sentStock) {
+      message += `Digital delivery completed\n`;
       message += `━━━━━━━━━━━━━━━━━━━━━\n`;
-      message += `📤 DELIVERED STOCK:\n`;
-      message += `${order.sentStock}\n`;
     }
     
     message += `━━━━━━━━━━━━━━━━━━━━━\n`;

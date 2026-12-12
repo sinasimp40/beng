@@ -72,7 +72,7 @@ export function ProductForm({
   const [imageUploadError, setImageUploadError] = useState("");
   const imageInputRef = useRef<HTMLInputElement>(null);
   const isCustomCategory = product?.category && !CATEGORIES.includes(product.category as any);
-  const isManagedProviderProduct = Boolean(product?.providerPackageCode) && ["mirai", "vietcod"].includes(String(product?.fulfillmentProvider));
+  const isManagedAccessProduct = Boolean(product?.providerPackageCode) && ["token-access", "unlimited-access"].includes(String(product?.fulfillmentProvider));
   const hasVariants = Boolean(product?.variants?.length);
   
   const form = useForm<ProductFormData>({
@@ -134,8 +134,8 @@ export function ProductForm({
       price: data.price,
       category: finalCategory,
       imageUrl: data.imageUrl || null,
-      stockList: isManagedProviderProduct ? (product?.stockList ?? null) : (normalizedStockList || null),
-      stock: isManagedProviderProduct ? (product?.stock ?? 0) : uniqueLines.length,
+      stockList: isManagedAccessProduct ? (product?.stockList ?? null) : (normalizedStockList || null),
+      stock: isManagedAccessProduct ? (product?.stock ?? 0) : uniqueLines.length,
       countries: data.countries || [],
       enabled: data.enabled ? 1 : 0,
       isHot: data.isHot ? 1 : 0,
@@ -251,7 +251,7 @@ export function ProductForm({
               )}
             />
 
-            {isManagedProviderProduct ? (
+            {isManagedAccessProduct ? (
               <div className="rounded-md border border-primary/20 bg-primary/5 p-4 text-sm text-muted-foreground">
                 Provider product stock is managed automatically from the provider catalog and reseller balance. You do not need to enter stock items here.
               </div>
@@ -305,16 +305,16 @@ export function ProductForm({
               />
 
               <FormItem>
-                <FormLabel>{isManagedProviderProduct ? "Provider stock (automatic)" : "Stock (auto-calculated)"}</FormLabel>
+                <FormLabel>{isManagedAccessProduct ? "Provider stock (automatic)" : "Stock (auto-calculated)"}</FormLabel>
                 <Input
                   type="number"
-                  value={isManagedProviderProduct ? product?.stock ?? 0 : calculatedStock}
+                  value={isManagedAccessProduct ? product?.stock ?? 0 : calculatedStock}
                   disabled
                   className="bg-muted cursor-not-allowed"
                   data-testid="input-product-stock"
                 />
                 <p className="text-xs text-muted-foreground">
-                  {isManagedProviderProduct ? "Synced from the provider; edits to other product details will not reset it." : "Calculated from stock list lines"}
+                  {isManagedAccessProduct ? "Synced from the provider; edits to other product details will not reset it." : "Calculated from stock list lines"}
                 </p>
               </FormItem>
             </div>

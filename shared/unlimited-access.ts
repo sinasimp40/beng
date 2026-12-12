@@ -1,12 +1,12 @@
 import { buildCreditSetup, type CreditSetupApp, type CreditFamily } from "./credit-access";
-export function vietcodBaseUrls(origin: string) {
+export function unlimitedBaseUrls(origin: string) {
   const base = new URL(origin);
   if (base.protocol !== "http:" && base.protocol !== "https:") throw new Error("BuyBit gateway origin must use HTTP or HTTPS");
   const site = base.origin;
   return { openAi: `${site}/v1`, anthropic: `${site}/anthropic` };
 }
 
-export function buildVietcodClaudeCodeSettings(input: {
+export function buildUnlimitedClaudeCodeSettings(input: {
   baseUrl: string;
   apiKey: string;
   opus: string;
@@ -28,7 +28,7 @@ export function buildVietcodClaudeCodeSettings(input: {
   }, null, 2);
 }
 
-export function buildVietcodClaudeDesktopConfig(baseUrl: string, apiKey: string) {
+export function buildUnlimitedClaudeDesktopConfig(baseUrl: string, apiKey: string) {
   const url = new URL(baseUrl);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error("Invalid Claude Desktop gateway URL");
@@ -44,10 +44,10 @@ export function buildVietcodClaudeDesktopConfig(baseUrl: string, apiKey: string)
   }, null, 2);
 }
 
-export type VietcodSetupProtocol = "responses" | "messages" | "chat-completions" | "videos" | "images" | "unknown";
-export type VietcodSetupApp = CreditSetupApp | "api";
+export type UnlimitedSetupProtocol = "responses" | "messages" | "chat-completions" | "videos" | "images" | "unknown";
+export type UnlimitedSetupApp = CreditSetupApp | "api";
 
-export function vietcodSetupApps(protocol: VietcodSetupProtocol): VietcodSetupApp[] {
+export function unlimitedSetupApps(protocol: UnlimitedSetupProtocol): UnlimitedSetupApp[] {
   switch (protocol) {
     case "messages": return ["claude-desktop", "claude-code", "opencode", "roo-code"];
     case "responses": return ["codex", "api"];
@@ -56,11 +56,11 @@ export function vietcodSetupApps(protocol: VietcodSetupProtocol): VietcodSetupAp
   }
 }
 
-export function buildVietcodSetup(input: {
-  origin: string; protocol: VietcodSetupProtocol; endpoint?: string; app: VietcodSetupApp;
+export function buildUnlimitedSetup(input: {
+  origin: string; protocol: UnlimitedSetupProtocol; endpoint?: string; app: UnlimitedSetupApp;
   apiKey: string; models: string[]; model: string; opus?: string; sonnet?: string; haiku?: string;
 }) {
-  const urls = vietcodBaseUrls(input.origin);
+  const urls = unlimitedBaseUrls(input.origin);
   const family: CreditFamily = input.protocol === "messages" ? "claude" : "gpt";
   if (input.app !== "api") {
     const app = input.app as CreditSetupApp;

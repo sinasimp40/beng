@@ -22,7 +22,7 @@ import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
-import { isStorefrontProduct, toPublicProduct, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
+import { isStorefrontProduct, toPublicProduct, toAdminProduct, fromAdminProductInput, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
 import { authLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
@@ -103,16 +103,16 @@ async function getTokenGatewayStatus(): Promise<PublicServiceStatus> {
       signal: AbortSignal.timeout(5000),
     });
     if (response.status === 429) {
-      return { status: "degraded", message: "Token API is reachable but currently rate-limited", configured: true };
+      return { status: "degraded", message: "Token access is reachable but currently rate-limited", configured: true };
     }
     if (response.status >= 500 || response.status === 404) {
-      return { status: "down", message: "Token API endpoint is unavailable", configured: true };
+      return { status: "down", message: "Token access endpoint is unavailable", configured: true };
     }
     // A 401/403 is expected because this lightweight probe does not send a key.
     // It confirms the upstream gateway responds without consuming customer quota.
-    return { status: "operational", message: "Token API endpoint is reachable", configured: true };
+    return { status: "operational", message: "Token access endpoint is reachable", configured: true };
   } catch {
-    return { status: "down", message: "Token API is unreachable or timed out", configured: true };
+    return { status: "down", message: "Token access is unreachable or timed out", configured: true };
   }
 }
 
@@ -135,8 +135,12 @@ async function getSystemStatusSnapshot() {
   ]);
   statuses.tokenApi = tokenApi;
   statuses.creditApi = creditApi;
-  // Keep the provider identity private on the public status page.
-  statuses.additionalApi = await getVietcodGatewayStatus();
+  // Keep provider identities private in the public health response.
+  const additionalApi = await getVietcodGatewayStatus();
+  statuses.additionalApi = {
+    ...additionalApi,
+    message: additionalApi.message.replaceAll("Unlimited AI API", "Unlimited AI access"),
+  };
 
   try {
     if (nowPaymentsService.isConfigured()) {
@@ -1843,7 +1847,7 @@ export async function registerRoutes(
       }).sort(naturalProductCompare);
 
       if (isAdmin) {
-        res.json(productsWithVariants);
+        res.json(productsWithVariants.map(toAdminProduct));
       } else {
         const storefront = productsWithVariants.filter(p => !p.parentId).map(toPublicProduct);
         res.json(storefront);
@@ -1869,10 +1873,10 @@ export async function registerRoutes(
 
   app.post("/api/products", requireAdmin, async (req, res) => {
     try {
-      const validatedData = insertProductSchema.parse(req.body);
+      const validatedData = fromAdminProductInput(insertProductSchema.parse(req.body));
       const product = await storage.createProduct(validatedData);
       broadcastProductUpdate("product_created", product);
-      res.status(201).json(product);
+      res.status(201).json(toAdminProduct(product));
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ error: error.errors });
@@ -1884,7 +1888,7 @@ export async function registerRoutes(
 
   app.patch("/api/products/:id", requireAdmin, async (req, res) => {
     try {
-      const validatedData = insertProductSchema.partial().parse(req.body);
+      const validatedData = fromAdminProductInput(insertProductSchema.partial().parse(req.body));
       if (Object.prototype.hasOwnProperty.call(validatedData, "variantGroupTitle") && !validatedData.variantGroupTitle?.trim()) {
         const allProducts = await storage.getAllProducts();
         if (allProducts.some(candidate => candidate.parentId === req.params.id)) {
@@ -1896,7 +1900,7 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Product not found" });
       }
       broadcastProductUpdate("product_updated", product);
-      res.json(product);
+      res.json(toAdminProduct(product));
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ error: error.errors });
@@ -2623,7 +2627,7 @@ export async function registerRoutes(
   });
   // Mirai reseller settings and catalog synchronization. The credential is
   // stored encrypted and is never returned to the browser.
-  app.get("/api/admin/mirai", requireAdmin, async (_req, res) => {
+  app.get("/api/admin/token-access", requireAdmin, async (_req, res) => {
     try {
       const configured = await miraiConfigured();
       if (!configured) return res.json({ configured: false });
@@ -2636,7 +2640,7 @@ export async function registerRoutes(
 
   // Viewing an activity secret is intentionally separate from loading the
   // activity list. The current Admin password is required for every request.
-  app.post("/api/admin/mirai/activity/:id/reveal", requireAdmin, async (req, res) => {
+  app.post("/api/admin/token-access/activity/:id/reveal", requireAdmin, async (req, res) => {
     const auth = getRequestSession(req);
     if (!auth || auth.session.role !== "admin") return res.status(401).json({ error: "Session expired" });
     if (!canAttemptMiraiReveal(auth.session.userId)) {
@@ -2676,7 +2680,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/mirai", requireAdmin, async (req, res) => {
+  app.post("/api/admin/token-access", requireAdmin, async (req, res) => {
     let previousKey: string | undefined;
     try {
       const input = z.object({ apiKey: z.string().trim().regex(/^MR-.+$/, "Enter a valid Mirai reseller API key"), vndPerUsd: z.coerce.number().min(1000).max(100000).optional() }).parse(req.body);
@@ -2692,7 +2696,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/mirai/sync", requireAdmin, async (req, res) => {
+  app.post("/api/admin/token-access/sync", requireAdmin, async (req, res) => {
     try {
       const vndPerUsd = z.coerce.number().min(1000).max(100000).optional().parse(req.body?.vndPerUsd);
       if (vndPerUsd) await storage.setSetting("mirai_vnd_per_usd", String(vndPerUsd));
@@ -2703,7 +2707,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/admin/mirai", requireAdmin, async (_req, res) => {
+  app.delete("/api/admin/token-access", requireAdmin, async (_req, res) => {
     await clearMiraiApiKey();
     res.status(204).send();
   });
@@ -2711,7 +2715,7 @@ export async function registerRoutes(
   // VietCod reseller settings. The secret is encrypted at rest and is
   // never returned to the browser. New catalog products are imported disabled
   // so an administrator can review and price them before publishing.
-  app.get("/api/admin/vietcod", requireAdmin, async (_req, res) => {
+  app.get("/api/admin/unlimited-access", requireAdmin, async (_req, res) => {
     const configured = await vietcodConfigured();
     const [activity, vndPerUsd] = await Promise.all([
       storage.getSetting("vietcod_activity_log"),
@@ -2726,7 +2730,7 @@ export async function registerRoutes(
     res.json({ configured, activity: toPublicVietcodActivity(parseVietcodActivity(activity)), ...(balance ? { balance: { balanceVnd: balance.balanceVnd, balanceUsd: balance.balanceUsd } } : {}), ...(connectionError ? { error: connectionError } : {}), vndPerUsd });
   });
 
-  app.post("/api/admin/vietcod/activity/:id/reveal", requireAdmin, async (req, res) => {
+  app.post("/api/admin/unlimited-access/activity/:id/reveal", requireAdmin, async (req, res) => {
     const auth = getRequestSession(req);
     if (!auth || auth.session.role !== "admin") return res.status(401).json({ error: "Session expired" });
     if (!canAttemptMiraiReveal(auth.session.userId)) return res.status(429).json({ error: "Too many password attempts. Try again in 10 minutes." });
@@ -2749,7 +2753,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/vietcod", requireAdmin, async (req, res) => {
+  app.post("/api/admin/unlimited-access", requireAdmin, async (req, res) => {
     let previousKey: string | undefined;
     let previousRate: string | undefined;
     try {
@@ -2771,7 +2775,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/admin/vietcod/sync", requireAdmin, async (req, res) => {
+  app.post("/api/admin/unlimited-access/sync", requireAdmin, async (req, res) => {
     try {
       const vndPerUsd = z.coerce.number().min(1000).max(100000).optional().parse(req.body?.vndPerUsd);
       if (vndPerUsd) await storage.setSetting("vietcod_vnd_per_usd", String(vndPerUsd));
@@ -2782,7 +2786,7 @@ export async function registerRoutes(
     }
   });
 
-  app.delete("/api/admin/vietcod", requireAdmin, async (_req, res) => {
+  app.delete("/api/admin/unlimited-access", requireAdmin, async (_req, res) => {
     await clearVietcodApiKey();
     res.status(204).send();
   });
@@ -2825,7 +2829,9 @@ export async function registerRoutes(
       }
       const upstreamStatus = error && typeof error === "object" && "status" in error ? Number(error.status) : 400;
       const status = upstreamStatus === 429 ? 429 : upstreamStatus >= 500 ? 502 : 400;
-      throw new CreditAccessError(error instanceof Error ? error.message : "This API key could not be verified.", status);
+      if (status === 429) throw new CreditAccessError("Too many key checks. Please try again shortly.", 429);
+      if (status >= 500) throw new CreditAccessError("API key verification is temporarily unavailable. Please try again shortly.", 502);
+      throw new CreditAccessError("This API key could not be verified.", 400);
     }
   }
 
@@ -2954,14 +2960,14 @@ export async function registerRoutes(
 
   app.post("/api/access/history", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod"]).optional(), page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod", "unlimited"]).optional(), page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }).parse(req.body);
       if (input.provider === "sub") {
         if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
         const data = await getMiraiSubHistory(input.apiKey);
         return res.json({ items: (data.items || []).map(normalizeCreditHistory), total_pages: 1 });
       }
-      if (input.provider === "vietcod") {
-        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
+      if (input.provider === "vietcod" || input.provider === "unlimited") {
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid API key" });
         const usage = await checkVietcodAccessKey(input.apiKey);
         const items = Array.isArray(usage.items) ? usage.items : Array.isArray(usage.history) ? usage.history : [];
         return res.json({ items, total_pages: 1 });
@@ -2977,15 +2983,15 @@ export async function registerRoutes(
 
   app.post("/api/access/refresh", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body || {});
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300).optional(), provider: z.enum(["primary", "sub", "vietcod", "unlimited"]).optional() }).parse(req.body || {});
       if (input.provider === "sub") {
         if (!input.apiKey) return res.status(400).json({ error: "Enter an API key" });
         const result = await checkMiraiSubKey(input.apiKey);
         const { source: _source, ...safeResult } = result;
         return res.json({ ...safeResult, provider: "sub" });
       }
-      if (input.provider === "vietcod") {
-        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
+      if (input.provider === "vietcod" || input.provider === "unlimited") {
+        if (!input.apiKey || !looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid API key" });
         return res.json(await checkVietcodAccessKey(input.apiKey));
       }
       const cookie = forwardedUsageCookie(req.headers.cookie);
@@ -2999,9 +3005,9 @@ export async function registerRoutes(
 
   app.post("/api/access/check", async (req, res) => {
     try {
-      const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod"]).optional() }).parse(req.body);
-      if (input.provider === "vietcod") {
-        if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid VietCod API key" });
+      const input = z.object({ apiKey: z.string().trim().min(6).max(300), provider: z.enum(["primary", "sub", "vietcod", "unlimited"]).optional() }).parse(req.body);
+      if (input.provider === "vietcod" || input.provider === "unlimited") {
+        if (!looksLikeVietcodKey(input.apiKey)) return res.status(400).json({ error: "Enter a valid API key" });
         const usage = await checkVietcodAccessKey(input.apiKey);
         try { await addVietcodActivity("check", input.apiKey, requestIdentity(req)); } catch { console.error("VietCod key check succeeded; activity log could not be updated."); }
         return res.json(usage);
@@ -3017,6 +3023,7 @@ export async function registerRoutes(
           return res.json(usage);
         }
       }
+      const requestedProvider = input.provider;
       let result: { provider: "primary" | "sub" | "vietcod"; value: any } | undefined;
       let firstError: unknown;
       try {
@@ -3036,7 +3043,7 @@ export async function registerRoutes(
           },
           sub: () => checkMiraiSubKey(input.apiKey),
           ...(input.provider ? {} : { vietcod: () => checkVietcodAccessKey(input.apiKey) }),
-        }, input.provider);
+        }, requestedProvider);
       } catch (error) {
         firstError = error;
       }
@@ -3048,7 +3055,7 @@ export async function registerRoutes(
       } else {
         try { await addMiraiActivity(req, "check", input.apiKey, input.apiKey); } catch { console.error("API-key check succeeded; activity log could not be updated."); }
       }
-      res.json({ ...safeResult, provider: resolvedResult.provider });
+      res.json({ ...safeResult, provider: resolvedResult.provider === "vietcod" ? "unlimited" : resolvedResult.provider });
     } catch (error) { res.status(error instanceof CreditAccessError ? error.status : error instanceof z.ZodError ? 400 : 502).json({ error: error instanceof CreditAccessError ? error.message : error instanceof z.ZodError ? "Enter a valid API key" : "The API key could not be checked" }); }
   });
 
@@ -3081,18 +3088,18 @@ export async function registerRoutes(
         try { await resolveVietcodOrderNo(apiKey); vietcodKey = true; } catch {}
       }
       if (lockedVietcod && !looksLikeVietcodKey(apiKey)) {
-        return res.status(401).json({ error: "Enter a valid VietCod API key." });
+        return res.status(401).json({ error: "Enter a valid API key." });
       }
       if (vietcodKey) {
         try {
           await resolveVietcodOrderNo(apiKey);
         } catch {
-          return res.status(401).json({ error: "This VietCod API key was not issued by this store or is not active." });
+          return res.status(401).json({ error: "This API key is not active or was not issued by this store." });
         }
       }
       const vietcodUpstream = lockedVietcod ? upstreamRequest : fallbacks[fallbacks.length - 1];
       if (lockedVietcod && !vietcodUpstream) {
-        return res.status(404).json({ error: "VietCod gateway route is unavailable." });
+        return res.status(404).json({ error: "API gateway route is unavailable." });
       }
       if (vietcodKey && !vietcodUpstream) {
         return res.status(404).json({ error: "Use the standard BuyBit API gateway path for this key." });
@@ -3727,7 +3734,7 @@ export async function registerRoutes(
           let providerCost = 0;
           for (const line of checkoutLines) {
             if (provider === "vietcod" && line.quantity !== 1) {
-              return res.status(400).json({ error: "VietCod packages can only be purchased one key at a time" });
+              return res.status(400).json({ error: "This package can only be purchased one key at a time" });
             }
             const pkg = packageList.find(item => item.code === line.product.providerPackageCode);
             let available = 0;
@@ -4812,6 +4819,13 @@ export async function registerRoutes(
       statuses.tokenApi = tokenApi;
       statuses.creditApi = creditApi;
       statuses.additionalApi = additionalApi;
+      statuses.additionalApi = { ...statuses.additionalApi, message: statuses.additionalApi.message.replaceAll("Unlimited AI API", "Unlimited AI access") };
+      for (const key of ["tokenApi", "creditApi", "additionalApi"]) {
+        const message = statuses[key].message;
+        if (typeof message === "string") {
+          statuses[key] = { ...statuses[key], message: message.replaceAll("Token API endpoint", "Token access endpoint").replaceAll("Token API", "Token access service").replaceAll("Credit API gateway", "Credit access service").replaceAll("Unlimited AI API", "Unlimited AI access") };
+        }
+      }
       try {
         if (nowPaymentsService.isConfigured()) {
           const apiStatus = await nowPaymentsService.getApiStatus();
@@ -4869,6 +4883,9 @@ export async function registerRoutes(
       statuses.tokenApi = tokenApi;
       statuses.creditApi = creditApi;
       statuses.additionalApi = additionalApi;
+      statuses.tokenApi = { ...statuses.tokenApi, message: statuses.tokenApi.message.replaceAll("Token API endpoint", "Token access endpoint").replaceAll("Token API", "Token access service") };
+      statuses.creditApi = { ...statuses.creditApi, message: statuses.creditApi.message.replaceAll("Credit API gateway", "Credit access service") };
+      statuses.additionalApi = { ...statuses.additionalApi, message: statuses.additionalApi.message.replaceAll("Unlimited AI API", "Unlimited AI access") };
       
       try {
         if (nowPaymentsService.isConfigured()) {

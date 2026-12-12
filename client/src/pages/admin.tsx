@@ -29,8 +29,8 @@ import { SocialLinksSettings } from "@/components/admin/social-links-settings";
 import { ThemeSettings } from "@/components/admin/theme-settings";
 import { ReviewsSettings } from "@/components/admin/reviews-settings";
 import { UpdateSettings } from "@/components/admin/update-settings";
-import { MiraiSettings } from "@/components/admin/mirai-settings";
-import { VietcodSettings } from "@/components/admin/vietcod-settings";
+import { TokenAccessSettings } from "@/components/admin/token-access-settings";
+import { UnlimitedAccessSettings } from "@/components/admin/unlimited-access-settings";
 import { ImageLibrary } from "@/components/admin/image-library";
 import { ReferralLinks } from "@/components/admin/referral-links";
 import { MailMarketing } from "@/components/admin/mail-marketing";
@@ -50,8 +50,8 @@ const adminTabs = [
   { value: "referrals", label: "Link", icon: Link2 },
   { value: "marketing", label: "Mail marketing", icon: Megaphone },
   { value: "settings", label: "Settings", icon: Settings },
-  { value: "mirai", label: "Mirai", icon: Bot },
-  { value: "vietcod", label: "VietCod", icon: Bot },
+  { value: "token-access", label: "Token access", icon: Bot },
+  { value: "unlimited-access", label: "Unlimited access", icon: Bot },
   { value: "theme", label: "Theme", icon: Palette },
   { value: "social", label: "Social", icon: MessageCircle },
   { value: "database", label: "Database", icon: Database },
@@ -738,12 +738,12 @@ export default function Admin() {
               </div>
             </TabsContent>
 
-            <TabsContent value="mirai">
-              <MiraiSettings />
+            <TabsContent value="token-access">
+              <TokenAccessSettings />
             </TabsContent>
 
-            <TabsContent value="vietcod">
-              <VietcodSettings />
+            <TabsContent value="unlimited-access">
+              <UnlimitedAccessSettings />
             </TabsContent>
 
             <TabsContent value="email">

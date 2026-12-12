@@ -189,6 +189,7 @@ beforeEach(() => {
   inventory.set("child", { ...product, id: "child", name: "Child", parentId: "parent", stockList: "child-secret" });
   inventory.set("disabled", { ...product, id: "disabled", enabled: 0 });
   inventory.set("unavailable", { ...product, id: "unavailable", fulfillmentProvider: "mirai", providerAvailable: 0 });
+  inventory.set("unlimited-unavailable", { ...product, id: "unlimited-unavailable", fulfillmentProvider: "vietcod", providerPackageCode: "private-unlimited-package", providerAvailable: 0 });
 });
 
 after(async () => {
@@ -244,7 +245,11 @@ describe("public inventory and admin authorization", () => {
     const admin = await login("admin@example.test");
     const adminList = await request("/api/products?admin=true", { token: admin });
     assert.equal(adminList.body.find((p: any) => p.id === "parent").stockList, "private-stock-secret");
+    assert.equal(adminList.body.find((p: any) => p.id === "unavailable").fulfillmentProvider, "token-access");
+    assert.equal(adminList.body.find((p: any) => p.id === "unlimited-unavailable").fulfillmentProvider, "unlimited-access");
     assert.equal(adminList.response.headers.get("cache-control"), "no-store");
+    assert.equal((await request("/api/products/unavailable", { method: "PATCH", token: admin, body: { fulfillmentProvider: "token-access", description: "Updated managed access product" } })).response.status, 200);
+    assert.equal(inventory.get("unavailable")!.fulfillmentProvider, "mirai");
     const ws = await connect("/ws/products"); const event = socketMessage(ws);
     assert.equal((await request("/api/products/parent", { method: "PATCH", token: admin, body: { stockList: "new-private-secret" } })).response.status, 200);
     assert.deepEqual(await event, { type: "product_updated", product: { id: "parent" } });
@@ -401,12 +406,12 @@ describe("sessions and private WebSockets", () => {
 });
 
 describe("notification content safety", () => {
-  it("sends order values as plain Telegram text, preserving statuses and delivered credentials", async t => {
+  it("sends order details without exposing delivered credentials in Telegram", async t => {
     let sent: any;
     t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => { sent = JSON.parse(String(init.body)); return Response.json({ ok: true }); });
     const result = await sendOrderNotification("test-token", "test-channel", { orderId: "<b>untrusted</b>", productName: "Product & credits", quantity: 1, totalAmount: 1.5, status: "completed", email: "customer@example.test", sentStock: "<secret>&credential", payCurrency: "xrp", ipAddress: "203.0.113.9", country: "PH" } as Order, true);
     assert.equal(result.success, true); assert.equal(sent.parse_mode, undefined);
-    assert.match(sent.text, /ORDER STATUS UPDATE/); assert.match(sent.text, /COMPLETED/); assert.ok(sent.text.includes("<secret>&credential"));
+    assert.match(sent.text, /ORDER STATUS UPDATE/); assert.match(sent.text, /COMPLETED/); assert.match(sent.text, /Digital delivery completed/); assert.ok(!sent.text.includes("<secret>&credential"));
     assert.match(sent.text, /IP: 203\.0\.113\.9/); assert.match(sent.text, /Country: PH/);
     await sendOrderNotification("test-token", "test-channel", { orderId: "admin", quantity: 1, totalAmount: 1, status: "pending", ipAddress: null, country: null } as Order);
     assert.ok(!sent.text.includes("IP:")); assert.ok(!sent.text.includes("Country:"));
