@@ -284,6 +284,16 @@
       </div>
     </div>
     <div id="root"></div>
+    <script>
+      window.__dismissPreloader = function () {
+        var preloader = document.getElementById('preloader');
+        if (!preloader) return;
+        preloader.classList.add('fade-out');
+        preloader.setAttribute('aria-hidden', 'true');
+        setTimeout(function () { preloader.remove(); }, 600);
+      };
+      window.__preloaderFallbackTimer = setTimeout(window.__dismissPreloader, 8000);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

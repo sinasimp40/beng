@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
-const { marketingEmailBlockReason, EDITABLE_MARKETING_STATUSES, MANAGEABLE_MARKETING_RECIPIENT_STATUSES, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards, sanitizeMarketingHtml, shouldAppendMarketingUnsubscribe } = await import("./services/marketingService");
+const { marketingEmailBlockReason, EDITABLE_MARKETING_STATUSES, MANAGEABLE_MARKETING_RECIPIENT_STATUSES, marketingRecipientCanBeRemoved, resolveMarketingImageUrl, renderMarketingProductCards, sanitizeMarketingHtml, removeMarketingUnsubscribeLinks } = await import("./services/marketingService");
 
 describe("custom marketing templates", () => {
-  it("does not append a footer to custom HTML and preserves the product-campaign fallback", () => {
-    assert.equal(shouldAppendMarketingUnsubscribe("<main>My own message</main>", "[]"), false);
-    assert.equal(shouldAppendMarketingUnsubscribe('<a href="{{unsubscribeUrl}}">Opt out</a>', "[\"product-1\"]"), false);
-    assert.equal(shouldAppendMarketingUnsubscribe("<main>Product update</main>", "[\"product-1\"]"), true);
+  it("removes unsubscribe links from product campaign content while preserving other links", () => {
+    const html = removeMarketingUnsubscribeLinks('<main><a href="{{unsubscribeUrl}}">Manage preferences</a><a href="https://buybit.cloud">Visit store</a></main>');
+    assert.doesNotMatch(html, /unsubscribe/i);
+    assert.match(html, /Visit store/);
+    assert.match(html, /https:\/\/buybit\.cloud/);
   });
 
   it("keeps CSS while removing executable markup and handlers", () => {

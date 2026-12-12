@@ -68,7 +68,11 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product, onBuyNow, onAddToCart, index = 0 }: ProductCardProps) {
+  const [loadedImageUrl, setLoadedImageUrl] = useState<string | null>(null);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const hasImage = product.imageUrl && product.imageUrl.length > 0;
+  const imageLoaded = hasImage && loadedImageUrl === product.imageUrl;
+  const imageFailed = hasImage && failedImageUrl === product.imageUrl;
   const hasVariants = product.variants && product.variants.length > 0;
   const minPrice = hasVariants
     ? Math.min(product.price, ...product.variants!.map(v => v.price))
@@ -112,12 +116,22 @@ export function ProductCard({ product, onBuyNow, onAddToCart, index = 0 }: Produ
         
         <div className="relative w-full aspect-[4/3] overflow-hidden rounded-t-md">
           {hasImage ? (
-            <img
-              src={product.imageUrl!}
-              alt={product.name}
-              className={`w-full h-full object-cover transition-all duration-500 ${isOutOfStock ? "" : "group-hover:scale-105 group-hover:brightness-110"}`}
-              loading="lazy"
-            />
+            <>
+              {!imageLoaded && !imageFailed && <div aria-hidden="true" className="absolute inset-0 animate-pulse bg-gradient-to-br from-gray-200 via-gray-100 to-gray-200 dark:from-white/[0.04] dark:via-white/[0.09] dark:to-white/[0.04]" />}
+              {!imageFailed && (
+                <img
+                  src={product.imageUrl!}
+                  alt={product.name}
+                  className={`w-full h-full object-cover transition-all duration-500 ${imageLoaded ? "blur-0 opacity-100" : "scale-[1.02] blur-sm opacity-0"} ${isOutOfStock ? "" : "group-hover:scale-105 group-hover:brightness-110"}`}
+                  loading={index < 4 ? "eager" : "lazy"}
+                  fetchPriority={index === 0 ? "high" : "auto"}
+                  decoding="async"
+                  onLoad={() => setLoadedImageUrl(product.imageUrl!)}
+                  onError={() => setFailedImageUrl(product.imageUrl!)}
+                />
+              )}
+              {imageFailed && <Package aria-hidden="true" className="absolute inset-0 m-auto h-8 w-8 text-primary/30" />}
+            </>
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-gray-100 to-gray-200 dark:from-[#0f0f0f] dark:to-[#050505]">
               <Package className="w-8 h-8 text-primary/20" />

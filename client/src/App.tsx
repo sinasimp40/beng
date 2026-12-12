@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Switch, Route } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -37,6 +38,10 @@ function ThemeColorsProvider({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
+  useEffect(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => (window as any).__dismissPreloader?.()));
+  }, []);
+
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>

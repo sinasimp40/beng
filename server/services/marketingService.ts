@@ -34,9 +34,13 @@ export function parseStringArray(raw: string, allowed?: readonly string[]): stri
   }
 }
 
-export function shouldAppendMarketingUnsubscribe(html: string, productIds: string): boolean {
-  if (!parseStringArray(productIds).length) return false;
-  return !/<a\b[^>]*\bhref\s*=\s*(?:(["'])\s*\{\{unsubscribeUrl\}\}\s*\1|\{\{unsubscribeUrl\}\}(?=\s|>))/i.test(html);
+export function removeMarketingUnsubscribeLinks(html: string): string {
+  return html.replace(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi, (anchor, contents: string) => {
+    const href = anchor.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const destination = href?.[1] ?? href?.[2] ?? href?.[3] ?? "";
+    const label = contents.replace(/<[^>]*>/g, "");
+    return /unsubscribe/i.test(destination) || /unsubscribe/i.test(label) || /\{\{\s*unsubscribeUrl\s*\}\}/i.test(destination) ? "" : anchor;
+  });
 }
 
 function normalizeEmail(value: unknown): string | null {
@@ -194,12 +198,12 @@ export function renderMarketingProductCards(items: Product[], siteOrigin: string
 export async function renderMarketingEmail(campaign: MarketingCampaign, recipientEmail: string): Promise<{ subject: string; html: string }> {
   const siteOrigin = await marketingOrigin();
   if (!siteOrigin) throw new Error("Set PUBLIC_APP_ORIGIN to your HTTPS public site URL before sending marketing email");
+  const isProductCampaign = parseStringArray(campaign.productIds).length > 0;
   const [shopName, items, token] = await Promise.all([
     storage.getSetting("shop_name"),
     selectedMarketingProducts(campaign),
-    unsubscribeToken(recipientEmail),
+    isProductCampaign ? Promise.resolve(null) : unsubscribeToken(recipientEmail),
   ]);
-  const unsubscribeUrl = `${siteOrigin}/api/marketing/unsubscribe?token=${encodeURIComponent(token)}`;
   const first = items[0];
   const values: Record<string, string> = {
     shopName: escapeHtml(shopName || "BuyBit"),
@@ -210,19 +214,16 @@ export async function renderMarketingEmail(campaign: MarketingCampaign, recipien
     productDescription: escapeHtml(first?.description || ""),
     productImage: escapeHtml(resolveMarketingImageUrl(first?.imageUrl, siteOrigin) || ""),
     productUrl: siteOrigin,
-    unsubscribeUrl,
     themeColor: "#0f766e",
     themeRgba: "rgba(15,118,110,.12)",
   };
+  if (token) values.unsubscribeUrl = `${siteOrigin}/api/marketing/unsubscribe?token=${encodeURIComponent(token)}`;
   let html = sanitizeMarketingHtml(campaign.htmlContent);
-  const appendUnsubscribeLink = shouldAppendMarketingUnsubscribe(html, campaign.productIds);
+  if (isProductCampaign) html = removeMarketingUnsubscribeLinks(html);
   let subject = campaign.subject;
   for (const [key, value] of Object.entries(values)) {
     html = html.replace(new RegExp(`{{${key}}}`, "g"), value);
     subject = subject.replace(new RegExp(`{{${key}}}`, "g"), value);
-  }
-  if (appendUnsubscribeLink) {
-    html += `<p style="margin:32px 0 0;color:#6b7280;font-size:12px;text-align:center"><a href="${unsubscribeUrl}" style="color:#6b7280">Unsubscribe from product updates</a></p>`;
   }
   return { subject, html };
 }
