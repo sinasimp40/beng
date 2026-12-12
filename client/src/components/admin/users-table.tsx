@@ -25,10 +25,47 @@ interface AdminUser {
   country?: string | null;
 }
 
+type UserFilter = "all" | "guests" | "active" | "banned" | `role:${string}`;
+
+function matchesUserFilter(filter: UserFilter, registeredUser?: AdminUserDetails): boolean {
+  if (filter === "all") return true;
+  if (filter === "guests") return !registeredUser;
+  if (filter === "active") return Boolean(registeredUser && registeredUser.banned !== 1);
+  if (filter === "banned") return registeredUser?.banned === 1;
+  return registeredUser?.role === filter.slice("role:".length);
+}
+
+function formatRole(role: string): string {
+  return role.split(/[-_\s]+/).filter(Boolean).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(" ") || "User";
+}
+
+function UserStatusBadges({ registeredUser, compact = false }: { registeredUser?: AdminUserDetails; compact?: boolean }) {
+  const iconClass = compact ? "h-3 w-3" : "h-3.5 w-3.5";
+  if (!registeredUser) return <Badge variant="secondary" className={compact ? "text-xs" : undefined}>Guest</Badge>;
+
+  return <>
+    <Badge variant={registeredUser.role === "admin" ? "default" : "outline"} className={compact ? "text-xs" : undefined}>
+      {formatRole(registeredUser.role)}
+    </Badge>
+    {registeredUser.banned === 1 ? (
+      <Badge variant="destructive" className="gap-1">
+        <Ban className={iconClass} />
+        Banned
+      </Badge>
+    ) : (
+      <Badge variant="outline" className="gap-1 border-green-500/30 text-green-400">
+        <CheckCircle className={iconClass} />
+        Active
+      </Badge>
+    )}
+  </>;
+}
+
 export function UsersTable() {
   const { token } = useAuth();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState("");
+  const [userFilter, setUserFilter] = useState<UserFilter>("all");
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [editingUser, setEditingUser] = useState<SafeUser | null>(null);
   const [editDialog, setEditDialog] = useState<"password" | "email" | "ban" | "delete" | "credit" | null>(null);
@@ -49,7 +86,7 @@ export function UsersTable() {
     refetchInterval: 3000,
   });
 
-  const { data: registeredUsers = [] } = useQuery<AdminUserDetails[]>({
+  const { data: registeredUsers = [], isLoading: isLoadingRegisteredUsers } = useQuery<AdminUserDetails[]>({
     queryKey: ["/api/admin/registered-users"],
     queryFn: async () => {
       const res = await fetch("/api/admin/registered-users", {
@@ -65,6 +102,11 @@ export function UsersTable() {
     enabled: !!token,
     refetchInterval: 5000,
   });
+
+  const registeredUsersByEmail = useMemo(
+    () => new Map(registeredUsers.map(user => [user.email.toLowerCase(), user])),
+    [registeredUsers],
+  );
 
   const { data: userOrders = [], isLoading: isLoadingOrders } = useQuery<Order[]>({
     queryKey: ["/api/admin/users", selectedUser, "orders"],
@@ -142,7 +184,7 @@ export function UsersTable() {
   });
 
   const getRegisteredUser = (email: string): AdminUserDetails | undefined => {
-    return registeredUsers.find(u => u.email === email);
+    return registeredUsersByEmail.get(email.toLowerCase());
   };
 
   const handleBanUser = (user: SafeUser) => {
@@ -291,13 +333,14 @@ export function UsersTable() {
     
     // First add all users from orders
     users.forEach(u => {
-      userMap.set(u.email, u);
+      userMap.set(u.email.toLowerCase(), u);
     });
     
     // Then add registered users who haven't placed orders
     registeredUsers.forEach(ru => {
-      if (!userMap.has(ru.email)) {
-        userMap.set(ru.email, {
+      const emailKey = ru.email.toLowerCase();
+      if (!userMap.has(emailKey)) {
+        userMap.set(emailKey, {
           email: ru.email,
           orderCount: 0,
           totalSpent: 0,
@@ -309,11 +352,33 @@ export function UsersTable() {
     return Array.from(userMap.values());
   }, [users, registeredUsers]);
 
+  const userFilterOptions = useMemo(() => {
+    const roles = [...new Set(registeredUsers.map(user => user.role.trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
+    const filters: { value: UserFilter; label: string }[] = [
+      { value: "all", label: "All" },
+      { value: "guests", label: "Guests" },
+      { value: "active", label: "Active" },
+      { value: "banned", label: "Banned" },
+      ...roles.map(role => ({ value: `role:${role}` as UserFilter, label: formatRole(role) })),
+    ];
+    return filters.map(filter => ({
+      ...filter,
+      count: mergedUsers.filter(user => {
+        const registeredUser = registeredUsersByEmail.get(user.email.toLowerCase());
+        return matchesUserFilter(filter.value, registeredUser);
+      }).length,
+    }));
+  }, [mergedUsers, registeredUsers, registeredUsersByEmail]);
+
   const filteredUsers = useMemo(() => {
-    if (!searchQuery) return mergedUsers;
-    const q = searchQuery.toLowerCase();
-    return mergedUsers.filter(u => u.email.toLowerCase().includes(q));
-  }, [mergedUsers, searchQuery]);
+    const query = searchQuery.trim().toLowerCase();
+    return mergedUsers.filter(user => {
+      if (query && !user.email.toLowerCase().includes(query)) return false;
+      const registeredUser = registeredUsersByEmail.get(user.email.toLowerCase());
+      return matchesUserFilter(userFilter, registeredUser);
+    });
+  }, [mergedUsers, registeredUsersByEmail, searchQuery, userFilter]);
 
   const pageCount = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -335,12 +400,13 @@ export function UsersTable() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || isLoadingRegisteredUsers) {
     return <UsersTableSkeleton />;
   }
 
   return (
     <div className="space-y-4">
+      <div className="space-y-3">
       <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
@@ -356,6 +422,22 @@ export function UsersTable() {
           <Users className="w-3 h-3" />
           {filteredUsers.length} users
         </Badge>
+      </div>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filter users by role or status">
+        {userFilterOptions.map(filter => (
+          <Button
+            key={filter.value}
+            type="button"
+            size="sm"
+            variant={userFilter === filter.value ? "default" : "outline"}
+            aria-pressed={userFilter === filter.value}
+            onClick={() => { setUserFilter(filter.value); setPage(1); }}
+            data-testid={`user-filter-${filter.value.replace(/[^a-z0-9-]+/gi, "-")}`}
+          >
+            {filter.label}<span className="ml-1.5 opacity-70">{filter.count}</span>
+          </Button>
+        ))}
+      </div>
       </div>
 
       {/* Mobile: Card-based layout */}
@@ -377,22 +459,8 @@ export function UsersTable() {
                     <div className="min-w-0 flex-1">
                       <p className="font-medium text-sm truncate">{user.email}</p>
                       <p className="mt-1 break-all text-xs text-muted-foreground">IP: {registeredUser?.role === "admin" ? "—" : registeredUser?.ipAddress || user.ipAddress || "—"} · Country: {registeredUser?.role === "admin" ? "—" : registeredUser?.country || user.country || "—"}</p>
-                      <div className="flex items-center gap-2 mt-1">
-                        {registeredUser ? (
-                          registeredUser.banned === 1 ? (
-                            <Badge variant="destructive" className="gap-1 text-xs">
-                              <Ban className="w-3 h-3" />
-                              Banned
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="gap-1 border-green-500/30 text-green-400 text-xs">
-                              <CheckCircle className="w-3 h-3" />
-                              Active
-                            </Badge>
-                          )
-                        ) : (
-                          <Badge variant="secondary" className="text-xs">Guest</Badge>
-                        )}
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <UserStatusBadges registeredUser={registeredUser} compact />
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -500,23 +568,7 @@ export function UsersTable() {
                   return (
                     <tr key={user.email} className="border-b border-border last:border-0" data-testid={`row-user-${user.email}`}>
                       <td className="p-4 font-medium min-w-0" title={user.email}><p className="break-all">{user.email}</p><p className="mt-1 break-all text-xs font-normal text-muted-foreground">IP: {registeredUser?.role === "admin" ? "—" : registeredUser?.ipAddress || user.ipAddress || "—"}<br />Country: {registeredUser?.role === "admin" ? "—" : registeredUser?.country || user.country || "—"}</p></td>
-                      <td className="p-4">
-                        {registeredUser ? (
-                          registeredUser.banned === 1 ? (
-                            <Badge variant="destructive" className="gap-1">
-                              <Ban className="w-3 h-3" />
-                              Banned
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="gap-1 border-green-500/30 text-green-400">
-                              <CheckCircle className="w-3 h-3" />
-                              Active
-                            </Badge>
-                          )
-                        ) : (
-                          <Badge variant="secondary">Guest</Badge>
-                        )}
-                      </td>
+                      <td className="p-4"><div className="flex flex-wrap gap-1.5"><UserStatusBadges registeredUser={registeredUser} /></div></td>
                       <td className="p-4">
                         <Badge variant="secondary">{user.orderCount}</Badge>
                       </td>
