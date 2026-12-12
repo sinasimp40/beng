@@ -375,9 +375,21 @@ export async function purchaseVietcodPackage(params: { externalOrderId: string; 
 export async function getVietcodOrder(orderNo: string): Promise<VietcodOrderResult> { return normalizeVietcodOrder(await request("/orders/" + encodeURIComponent(orderNo))); }
 export async function getVietcodOrderUsage(orderNo: string): Promise<Record<string, unknown>> { return await request("/orders/" + encodeURIComponent(orderNo) + "/usage"); }
 export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrderResult {
-  const root = unwrap(body); const order = record(root.order); const source = Object.keys(order).length ? order : root; const credentials = record(source.credentials);
+  const root = unwrap(body);
+  const result = record(root.result);
+  const order = record(root.order);
+  // Reseller responses can place the order state and credentials in sibling
+  // envelopes. Merge them so valid issued keys are not lost when `order` is
+  // nested beside `credentials` or returned in a `result` object.
+  const source = { ...root, ...result, ...order };
+  const credentials = {
+    ...record(root.credentials),
+    ...record(result.credentials),
+    ...record(order.credentials),
+  };
   const tabs = Array.isArray(source.delivery_tabs) ? source.delivery_tabs : Array.isArray(source.deliveryTabs) ? source.deliveryTabs : [];
-  const apiKey = stringFrom(credentials, ["api_key", "apiKey", "key"]);
+  const apiKey = stringFrom(credentials, ["api_key", "apiKey", "key"])
+    || stringFrom(source, ["api_key", "apiKey"]);
   const productId = stringFrom(source, ["product_id", "productId"]);
   const packageId = stringFrom(source, ["package_id", "packageId"]);
   const productName = stringFrom(source, ["product_name_en", "productName", "product_name"]);
@@ -483,4 +495,10 @@ export async function getVietcodGatewayStatus(): Promise<{ status: "operational"
     return { status: "degraded", message: "Unlimited AI access returned an unexpected response", configured: true };
   } catch { return { status: "down", message: "Unlimited AI access is unreachable or timed out", configured: true }; }
 }
-export function newVietcodIdempotencyKey() { return "store-" + randomUUID(); }
+export function newVietcodIdempotencyKey(externalOrderId?: string) {
+  if (externalOrderId?.trim()) {
+    const stableReference = createHash("sha256").update(externalOrderId.trim()).digest("hex");
+    return "store-" + stableReference;
+  }
+  return "store-" + randomUUID();
+}

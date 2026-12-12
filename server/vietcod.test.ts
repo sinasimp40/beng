@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 // These tests cover pure helpers only; a placeholder connection string is
 // needed because the production module also imports the application storage.
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
-const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, normalizeVietcodCatalog, normalizeVietcodDescription, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodPackageStock, vietcodProductDescription } = await import("./vietcod");
+const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, newVietcodIdempotencyKey, normalizeVietcodCatalog, normalizeVietcodDescription, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodDeliveryText, vietcodPackageStock, vietcodProductDescription } = await import("./vietcod");
 const { buildUnlimitedClaudeCodeSettings, buildUnlimitedClaudeDesktopConfig, buildUnlimitedSetup, unlimitedBaseUrls, unlimitedSetupApps } = await import("../shared/unlimited-access");
 
 describe("VietCod catalog and order helpers", () => {
@@ -71,6 +71,30 @@ describe("VietCod catalog and order helpers", () => {
     });
     assert.equal(order.credentials?.apiKey, "sk-provider-key");
     assert.equal(isVietcodOrderDeliverable(order), true);
+  });
+
+  it("keeps order metadata and credentials when VietCod returns sibling response envelopes", () => {
+    const order = normalizeVietcodOrder({
+      success: true,
+      data: {
+        order: { status: "fulfilled", order_no: "VC-NESTED-123" },
+        credentials: { api_key: "sk-provider-nested-key" },
+      },
+    });
+
+    assert.equal(order.status, "fulfilled");
+    assert.equal(order.orderNo, "VC-NESTED-123");
+    assert.equal(order.credentials?.apiKey, "sk-provider-nested-key");
+    assert.equal(isVietcodOrderDeliverable(order), true);
+  });
+
+  it("derives a stable idempotency key from the provider external reference", () => {
+    assert.equal(newVietcodIdempotencyKey("ORDER-123-item-456"), newVietcodIdempotencyKey("ORDER-123-item-456"));
+    assert.notEqual(newVietcodIdempotencyKey("ORDER-123-item-456"), newVietcodIdempotencyKey("ORDER-789-item-456"));
+  });
+
+  it("formats VietCod customer delivery as only the API key", () => {
+    assert.equal(vietcodDeliveryText("  sk-provider-customer-key  "), "sk-provider-customer-key");
   });
 
   it("rejects explicit failed and sandbox orders even if they include a key", () => {

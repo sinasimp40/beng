@@ -17,7 +17,7 @@ import { testTelegramConnection, sendBackupToTelegram, sendOrderNotification, se
 import { clearThemeCache } from "./themeInjector";
 import { validateGitHubRepo, checkForUpdates, applyUpdate, verifyRepoFingerprint, generateRepoFingerprint, getLatestProgress, clearProgress } from "./services/updateService";
 import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAccessApi, forwardAccessInstaller, getMiraiBalance, getMiraiModelCatalog, getMiraiPackages, getMiraiPackagesForAccessCatalog, miraiCodes, miraiConfigured, newProviderIdempotencyKey, previewAccessCode, proxyPublicApi, providerCategory, providerDefaultPrice, providerDescription, providerProductName, miraiPackageStock, purchaseMiraiPackage, redeemAccessCode, renewAccessCode, saveMiraiApiKey, isMiraiProduct, publicMiraiPackageMetadata } from "./mirai";
-import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, isManagedProviderProduct, isVietcodOrderDeliverable, isVietcodProduct, newVietcodIdempotencyKey, normalizeVietcodDescription, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
+import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, getVietcodOrder, isManagedProviderProduct, isVietcodOrderDeliverable, isVietcodProduct, newVietcodIdempotencyKey, normalizeVietcodDescription, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
 import type { Order } from "@shared/schema";
@@ -689,17 +689,26 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
         const product = await storage.getProduct(item.productId);
         if (!product?.providerPackageCode) throw new Error(`Provider package is missing for ${item.productName}`);
         const externalOrderId = item.providerExternalOrderId || `${order.orderId}-${item.id}`;
-        const idempotencyKey = item.providerIdempotencyKey || (product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey() : newProviderIdempotencyKey());
+        const idempotencyKey = item.providerIdempotencyKey || (product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey(externalOrderId) : newProviderIdempotencyKey());
         if (!item.providerExternalOrderId || !item.providerIdempotencyKey) {
           await storage.updateOrderItem(item.id, { providerExternalOrderId: externalOrderId, providerIdempotencyKey: idempotencyKey });
         }
         if (product.fulfillmentProvider === "vietcod") {
           touchedVietcod = true;
           if (item.quantity !== 1) throw new Error("VietCod packages can only be fulfilled one key at a time");
-          const result = await purchaseVietcodPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
+          const result = item.providerOrderNo
+            ? await getVietcodOrder(item.providerOrderNo)
+            : await purchaseVietcodPackage({ externalOrderId, idempotencyKey, packageCode: product.providerPackageCode, quantity: item.quantity });
+          if (result.orderNo && result.orderNo !== item.providerOrderNo) {
+            await storage.updateOrderItem(item.id, { providerOrderNo: result.orderNo });
+          }
           if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
-          if (!isVietcodOrderDeliverable(result)) throw new Error("Provider order was not fulfilled");
-          if (!result.credentials?.apiKey) throw new Error("Provider returned no API key");
+          if (!result.credentials?.apiKey) {
+            throw new Error(`VietCod order is awaiting an API key (provider status: ${result.status || "unknown"})`);
+          }
+          if (!isVietcodOrderDeliverable(result)) {
+            throw new Error(`VietCod order is not ready for key delivery (provider status: ${result.status || "unknown"})`);
+          }
           const [productId, packageId] = (product.providerPackageCode || "").split("::", 2);
           const setup = deriveVietcodSetupProfile({
             productId: result.setup?.productId || productId,
@@ -712,7 +721,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
           await storage.updateOrderItem(item.id, {
             fulfilledStock: delivery,
             fulfillmentStatus: "claimed",
-            providerOrderNo: result.orderNo || null,
+            providerOrderNo: result.orderNo || item.providerOrderNo || null,
             providerApiKey: encryptToken(result.credentials.apiKey),
             providerApiKeyHash: vietcodKeyHash(result.credentials.apiKey),
             providerModels: JSON.stringify(setup),
@@ -3852,7 +3861,7 @@ export async function registerRoutes(
         unitPrice: line.product.price,
         providerExternalOrderId: isManagedProviderProduct(line.product) ? `${orderId}-${line.product.id}` : null,
         providerIdempotencyKey: isManagedProviderProduct(line.product)
-          ? (line.product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey() : newProviderIdempotencyKey())
+          ? (line.product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey(`${orderId}-${line.product.id}`) : newProviderIdempotencyKey())
           : null,
         providerPackageCode: isManagedProviderProduct(line.product) ? line.product.providerPackageCode : null,
       })));
