@@ -492,7 +492,9 @@ export async function applyUpdate(
     try {
       execSync("npx drizzle-kit push --force", {
         cwd: baseDir,
-        timeout: 60000,
+        // Schema introspection can take longer than a minute on a busy VPS.
+        // Keep the updater alive long enough for Drizzle to finish safely.
+        timeout: 180000,
         stdio: "pipe",
         env: execEnv,
       });
