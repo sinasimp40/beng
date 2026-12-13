@@ -748,20 +748,26 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
        if (touchedVietcod) try { await syncVietcodProducts(); } catch (refreshError) { console.error("VietCod catalog refresh failed:", refreshError); }
       } catch (error: any) {
         const previousStatus = order.status;
+        const message = String(error?.message || "Provider fulfillment failed").slice(0, 1000);
+        const waitingForVietcodKey = message.startsWith("VietCod order is awaiting an API key");
         const failed = await storage.updateOrder(order.id, {
-          status: "fulfillment_failed",
-          deliveryLastError: String(error?.message || "Provider fulfillment failed").slice(0, 1000),
+          status: waitingForVietcodKey ? "fulfilling" : "fulfillment_failed",
+          deliveryStatus: "pending",
+          deliveryLastError: message,
         });
         if (failed) {
           broadcastOrderUpdate("order_updated", failed);
           // Alert once per transition instead of on every poll retry.
           if (failed.status !== previousStatus) notifyTelegramOrder(failed, true);
         }
-        console.error(`Provider fulfillment paused for ${orderId}:`, error?.message || error);
+        console.error(`Provider fulfillment paused for ${orderId}:`, message);
         return failed || order;
       }
       if (!order.sentStock) {
-        order = await storage.updateOrderByOrderId(orderId, {
+        // Provider fulfillment may be resumed after payment has already moved
+        // the order into `fulfilling`. Use the row-aware update here so the
+        // saved provider key is copied into the order before delivery.
+        order = await storage.updateOrder(order.id, {
           status: "fulfilling",
           sentStock: deliveries.join("\n\n"),
           deliveryStatus: "pending",
