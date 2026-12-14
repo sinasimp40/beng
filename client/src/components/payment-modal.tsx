@@ -37,17 +37,17 @@ import { useCryptoMinimums } from "@/hooks/use-crypto-minimums";
 import QRCode from "react-qr-code";
 import { eligibleCurrencies, minimumRejectionKey } from "@/components/crypto-availability";
 
-interface ExistingOrder {
-  orderId: string;
-  productName: string;
+import { deliveredStock, watchOrderDelivery, type DeliveryOrder } from "./order-delivery";
+
+interface ExistingOrder extends DeliveryOrder {
+  productName: string | null;
   totalAmount: number;
   quantity: number;
-  status: string;
+  paymentMethod?: string;
   paymentId?: string | null;
   payAddress?: string | null;
   payCurrency?: string | null;
   payAmount?: number | null;
-  sentStock?: string | null;
   email?: string | null;
   items?: Array<{
     productName: string;
@@ -149,6 +149,7 @@ export function PaymentModal({
   const [errorMessage, setErrorMessage] = useState("");
   const [orderId, setOrderId] = useState("");
   const [sentStock, setSentStock] = useState<string | null>(null);
+  const [deliveryUnavailable, setDeliveryUnavailable] = useState(false);
   const [showCloseWarning, setShowCloseWarning] = useState(false);
   const { toast } = useToast();
 
@@ -171,7 +172,7 @@ export function PaymentModal({
       stopPolling();
       setOrderId(existingOrder.orderId);
       setEmail(existingOrder.email || "");
-      setSentStock(existingOrder.sentStock || null);
+      setSentStock(deliveredStock(existingOrder));
       if (existingOrder.payAddress && existingOrder.payAmount && existingOrder.payCurrency) {
         setPaymentData({
           payment_id: existingOrder.paymentId || "",
@@ -187,7 +188,7 @@ export function PaymentModal({
         setPaymentData(null);
       }
       const s = existingOrder.status;
-      if (s === "finished" || s === "completed") {
+      if (s === "finished" || s === "completed" || s === "fulfilling" || s === "fulfillment_failed") {
         setStep("success");
       } else if (s === "confirming" || s === "sending" || s === "confirmed" || s === "partially_paid") {
         setStep("confirming");
@@ -277,28 +278,15 @@ export function PaymentModal({
     }
   }, []);
 
-  const fetchOrderStock = useCallback(async (orderIdToFetch: string) => {
-    try {
-      // Poll a few times to allow backend to process and send stock
-      for (let i = 0; i < 5; i++) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        const response = await fetch(`/api/orders/${encodeURIComponent(orderIdToFetch)}`, {
-          headers: { ...getAuthHeaders(), ...(paymentAccessTokenRef.current ? { "X-Payment-Access-Token": paymentAccessTokenRef.current } : {}) },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          // Handle both wrapped { order: {...} } and direct order response
-          const orderData = data.order || data;
-          if (orderData.sentStock) {
-            setSentStock(orderData.sentStock);
-            return;
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Error fetching order stock:", error);
-    }
-  }, []);
+  useEffect(() => {
+    setDeliveryUnavailable(false);
+    if (!open || step !== "success" || !orderId || sentStock) return;
+    const accessToken = paymentAccessTokenRef.current;
+    return watchOrderDelivery(orderId, {
+      ...getAuthHeaders(),
+      ...(accessToken ? { "X-Payment-Access-Token": accessToken } : {}),
+    }, setSentStock, () => setDeliveryUnavailable(true));
+  }, [open, step, orderId, sentStock, token]);
 
   const handleStatusUpdate = useCallback((status: PaymentData) => {
     setPaymentData(prev => {
@@ -318,10 +306,6 @@ export function PaymentModal({
       if (status.payment_id) {
         onPaymentComplete(status.payment_id.toString());
       }
-      // Fetch the order to get the sent stock
-      if (status.order_id) {
-        fetchOrderStock(status.order_id);
-      }
     } else if (paymentStatus === "confirming" || paymentStatus === "sending" || paymentStatus === "confirmed") {
       setStep("confirming");
     } else if (paymentStatus === "partially_paid") {
@@ -334,7 +318,7 @@ export function PaymentModal({
       setStep("expired");
       stopPolling();
     }
-  }, [onPaymentComplete, stopPolling, fetchOrderStock]);
+  }, [onPaymentComplete, stopPolling]);
 
   const pollPaymentStatus = useCallback(async (paymentId: string) => {
     try {
@@ -505,13 +489,13 @@ export function PaymentModal({
       const payment = await response.json();
       paymentAccessTokenRef.current = payment.paymentAccessToken || null;
       if (paymentMethod === "credit" && payment.creditPayment) {
-        setPaymentData({ ...payment, payment_id: payment.payment_id || `credit-${newOrderId}`, payment_status: "finished", pay_address: "", pay_amount: 0, pay_currency: "credit", price_amount: totalAmount, price_currency: "usd", order_id: newOrderId });
+        const receiptId = payment.order?.orderId || newOrderId;
+        setOrderId(receiptId);
+        setEmail(payment.order?.email || email);
+        setPaymentData({ payment_id: payment.payment_id || `credit-${receiptId}`, payment_status: "finished", pay_address: "", pay_amount: 0, pay_currency: "credit", price_amount: payment.order?.totalAmount ?? totalAmount, price_currency: "usd", order_id: receiptId });
         setStep("success");
-        setSentStock(payment.order?.sentStock || null);
+        setSentStock(deliveredStock(payment.order));
         onPaymentComplete(String(payment.payment_id || `credit-${newOrderId}`));
-        // Provider fulfillment can finish immediately after the credit response.
-        // Refresh the order so a newly issued API key is shown in this modal.
-        void fetchOrderStock(newOrderId);
         return;
       }
       setPaymentData({ ...payment, order_id: newOrderId });
@@ -990,7 +974,7 @@ export function PaymentModal({
             <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50 p-5 text-left space-y-3">
               <div className="flex justify-between text-sm">
                 <span className="text-gray-500">Order ID</span>
-                <span className="text-primary font-mono text-xs">{orderId}</span>
+                <span className="ml-3 break-all text-right text-primary font-mono text-xs">{orderId}</span>
               </div>
               <div className="h-px bg-gray-200 dark:bg-gray-800" />
               <div className="flex justify-between text-sm">
@@ -1004,9 +988,11 @@ export function PaymentModal({
               <div className="flex justify-between text-sm">
                 <span className="text-gray-500">Amount Paid</span>
                 <span className="text-primary font-medium">
-                  {paymentData?.pay_currency === "credit"
-                    ? `$${totalAmount.toFixed(2)} Account credit`
-                    : `${paymentData?.pay_amount} ${paymentData?.pay_currency?.toUpperCase()}`}
+                  {paymentData?.pay_currency === "credit" || existingOrder?.paymentMethod === "credit"
+                    ? `$${(paymentData?.price_amount ?? totalAmount).toFixed(2)} Account credit`
+                    : paymentData?.pay_currency
+                      ? `${paymentData.pay_amount} ${paymentData.pay_currency.toUpperCase()}`
+                      : `$${totalAmount.toFixed(2)}`}
                 </span>
               </div>
               <div className="h-px bg-gray-200 dark:bg-gray-800" />
@@ -1014,23 +1000,34 @@ export function PaymentModal({
                 <span className="text-gray-500">Email</span>
                 <span className="text-gray-900 dark:text-white font-medium">{email}</span>
               </div>
-              {sentStock && (
+              {sentStock ? (
                 <>
                   <div className="h-px bg-gray-200 dark:bg-gray-800" />
                   <div className="space-y-2">
                     <span className="text-xs text-green-400 uppercase tracking-wider font-medium">Your Item</span>
                     <div className="bg-gray-100 dark:bg-gray-950/80 border border-primary/20 rounded-lg p-3">
-                      <code className="text-primary font-mono text-sm whitespace-pre-wrap break-all block">
+                      <code className="text-primary font-mono text-sm whitespace-pre-wrap break-all block select-all">
                         {sentStock}
                       </code>
                     </div>
                   </div>
                 </>
+              ) : (
+                <div role="status" className="flex items-center gap-2 border-t pt-3 text-sm">
+                  {deliveryUnavailable ? (
+                    <span>Delivery details are unavailable. Check your email or contact support with your order ID.</span>
+                  ) : (
+                    <>
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                      <span>Waiting for delivery. Your item will appear here automatically.</span>
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
             <p className="text-xs text-gray-500">
-              Order confirmation has been sent to your email
+              {sentStock ? "Save your item before closing this receipt." : "Payment received. You don’t need to pay again."}
             </p>
 
             <Button

@@ -509,24 +509,7 @@ export default function Dashboard() {
           if (!open) setSelectedOrder(null);
         }}
         onPaymentComplete={() => {}}
-        existingOrder={selectedOrder ? {
-          orderId: selectedOrder.orderId,
-          productName: selectedOrder.productName || "",
-          totalAmount: selectedOrder.totalAmount,
-          quantity: selectedOrder.quantity,
-          status: selectedOrder.status,
-          paymentId: selectedOrder.paymentId,
-          payAddress: selectedOrder.payAddress,
-          payCurrency: selectedOrder.payCurrency,
-          payAmount: selectedOrder.payAmount,
-          sentStock: selectedOrder.sentStock,
-          email: selectedOrder.email,
-          items: selectedOrder.items?.map(item => ({
-            productName: item.productName,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-          })),
-        } : null}
+        existingOrder={selectedOrder}
       />
 
       <Dialog open={showPasswordDialog} onOpenChange={setShowPasswordDialog}>

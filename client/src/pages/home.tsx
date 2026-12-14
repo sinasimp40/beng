@@ -147,7 +147,7 @@ export default function Home() {
     console.log("Payment completed:", paymentId);
     if (checkoutItems.length > 0) {
       clearCart();
-      setCheckoutItems([]);
+      // Keep the checkout snapshot mounted while the receipt waits for delivery.
     }
     // Don't close modal - let the success screen show first
     // Modal will be closed when user clicks "Done" button
@@ -233,7 +233,10 @@ export default function Home() {
         product={checkoutItems.length > 0 ? null : (activeVariant || selectedProduct)}
         quantity={purchaseQuantity}
         open={paymentModalOpen}
-        onOpenChange={setPaymentModalOpen}
+        onOpenChange={open => {
+          setPaymentModalOpen(open);
+          if (!open) setCheckoutItems([]);
+        }}
         onPaymentComplete={handlePaymentComplete}
         cartItems={checkoutItems}
       />
