@@ -712,8 +712,8 @@ export function PaymentModal({
               <div className="space-y-3">
                 <Label className="text-sm text-gray-500 dark:text-[hsl(0_0%_60%)] font-medium">Payment Method</Label>
                 <div className="grid grid-cols-3 gap-2">
-                  {creditAvailable && <button type="button" onClick={() => setPaymentMethod("credit")} className={`relative col-span-3 flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${paymentMethod === "credit" ? "border-primary/40 bg-primary/[0.08]" : "border-gray-200 dark:border-white/[0.06] bg-gray-50 dark:bg-white/[0.02]"}`} data-testid="button-payment-credit">
-                    <span className="flex items-center gap-3"><CreditCard className="h-5 w-5 text-primary" /><span><span className="block text-sm font-medium">Account credit</span><span className="text-xs text-gray-500">Available: ${(creditBalanceCents / 100).toFixed(2)}</span></span></span>
+                  {user && <button type="button" onClick={() => creditAvailable && setPaymentMethod("credit")} disabled={!creditAvailable} aria-disabled={!creditAvailable} className={`relative col-span-3 flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${paymentMethod === "credit" ? "border-primary/40 bg-primary/[0.08]" : "border-gray-200 dark:border-white/[0.06] bg-gray-50 dark:bg-white/[0.02]"} ${creditAvailable ? "" : "cursor-not-allowed opacity-60"}`} data-testid="button-payment-credit">
+                    <span className="flex items-center gap-3"><CreditCard className="h-5 w-5 text-primary" /><span><span className="block text-sm font-medium">Account credit</span><span className="text-xs text-gray-500">Available: ${(Number.isFinite(creditBalanceCents) ? creditBalanceCents / 100 : 0).toFixed(2)}{creditAvailable ? "" : ` · Need $${Math.max(0, totalAmount - (Number.isFinite(creditBalanceCents) ? creditBalanceCents / 100 : 0)).toFixed(2)} more`}</span></span></span>
                   </button>}
                   {availableCryptoOptions.map((crypto) => {
                     const isSelected = selectedCrypto === crypto.id;
