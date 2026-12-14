@@ -509,6 +509,9 @@ export function PaymentModal({
         setStep("success");
         setSentStock(payment.order?.sentStock || null);
         onPaymentComplete(String(payment.payment_id || `credit-${newOrderId}`));
+        // Provider fulfillment can finish immediately after the credit response.
+        // Refresh the order so a newly issued API key is shown in this modal.
+        void fetchOrderStock(newOrderId);
         return;
       }
       setPaymentData({ ...payment, order_id: newOrderId });
@@ -1001,7 +1004,9 @@ export function PaymentModal({
               <div className="flex justify-between text-sm">
                 <span className="text-gray-500">Amount Paid</span>
                 <span className="text-primary font-medium">
-                  {paymentData?.pay_amount} {paymentData?.pay_currency?.toUpperCase()}
+                  {paymentData?.pay_currency === "credit"
+                    ? `$${totalAmount.toFixed(2)} Account credit`
+                    : `${paymentData?.pay_amount} ${paymentData?.pay_currency?.toUpperCase()}`}
                 </span>
               </div>
               <div className="h-px bg-gray-200 dark:bg-gray-800" />
