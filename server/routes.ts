@@ -28,6 +28,7 @@ import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./vis
 import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
+import { acquireCheckoutAttemptLock, addManualBlock, applyAutomaticAttemptProtection, clearAutomaticBlocksForOrder, countRecentAttempts, findBlock, getRecentUnconfirmedOrders, getSecurityConfig, removeSecurityBlock, updateSecurityDefaults, type SecurityBlock } from "./services/checkoutSecurity";
 
 const usageCookieNames = new Set<string>();
 
@@ -296,6 +297,55 @@ async function notifyTelegramOrder(order: Order, isStatusChange: boolean = false
     await sendOrderNotification(botToken, channelId, order, isStatusChange);
   } catch (error) {
     console.error('Failed to send Telegram order notification:', error);
+  }
+}
+
+async function notifyTelegramSecurityBlock(
+  block: SecurityBlock | null,
+  identity: { ip: string | null; userId?: string; email?: string; role?: string },
+): Promise<void> {
+  // Administrators are deliberately excluded before obtaining or sending any tracking data.
+  if (!block || identity.role === "admin") return;
+  try {
+    const encryptedToken = await storage.getSetting("telegram_bot_token");
+    const channelId = await storage.getSetting("telegram_channel_id");
+    if (!encryptedToken || !channelId) return;
+    const botToken = decryptToken(encryptedToken);
+    if (!botToken) return;
+    const config = await getSecurityConfig();
+    const now = Date.now();
+    const since = new Date(now - config.windowMinutes * 60_000);
+    const waitEnd = new Date(now - config.waitMinutes * 60_000);
+    const [counts, orders] = await Promise.all([
+      countRecentAttempts(identity, since, waitEnd),
+      getRecentUnconfirmedOrders(identity, since, waitEnd, 30),
+    ]);
+    if (!orders.length) return;
+    const count = block.target === "user" ? counts.userCount : counts.ipCount;
+    const orderIds = orders.slice(0, 10).map(order => order.orderId);
+    const latestOrder = orders[0];
+    const durationMinutes = Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.parse(block.createdAt)) / 60_000));
+    const durationLabel = durationMinutes % 1440 === 0 ? `${durationMinutes / 1440} day(s)` : durationMinutes % 60 === 0 ? `${durationMinutes / 60} hour(s)` : `${durationMinutes} minute(s)`;
+    const message = [
+      "🛡️ AUTOMATIC SECURITY BLOCK",
+      "━━━━━━━━━━━━━━━━━━━━━",
+      `📦 Unconfirmed attempts: ${count}`,
+      `🆔 Recent order IDs: ${orderIds.join(", ")}`,
+      `⏱️ Block duration: ${durationLabel}`,
+      `🎯 Blocked ${block.target === "ip" ? "IP" : "account"}: ${block.value}`,
+      `🌐 IP: ${identity.ip || "Unavailable"}`,
+      `📧 Email: ${identity.email || latestOrder.email || "Unavailable"}`,
+      `📍 Country: ${latestOrder.country || "Unavailable"}`,
+      `🕐 ${new Date().toISOString()}`,
+    ].join("\n");
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: channelId, text: message }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) console.error("Security-block Telegram notification failed:", response.status);
+  } catch (error) {
+    console.error("Security-block Telegram notification error:", error);
   }
 }
 
@@ -663,7 +713,8 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
   processingOrders.add(orderId);
   try {
     let order = await storage.getOrderByOrderId(orderId);
-    if (!order || order.status === "completed") return order;
+    if (!order) return order;
+    if (order.status === "completed") { await clearAutomaticBlocksForOrder(order); return order; }
 
     const orderItems = await storage.getOrderItemsByOrderId(orderId);
     const providerItems = orderItems.filter(item => item.providerPackageCode);
@@ -843,6 +894,7 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
       ? await storage.completeOrderDelivery(orderId, deliveryLeaseId)
       : await storage.completeOrderWithoutDelivery(orderId);
     if (updatedOrder) {
+      await clearAutomaticBlocksForOrder(updatedOrder);
       broadcastOrderUpdate("order_updated", updatedOrder);
       notifyTelegramOrder(updatedOrder, true);
     }
@@ -898,6 +950,9 @@ async function applyOrderGatewayStatus(order: Order, payment: { payment_status: 
   const updatedOrder = await storage.updateOrderByOrderId(order.orderId, { status: nextStatus });
   if (!updatedOrder) {
     return await storage.getOrderByOrderId(order.orderId) || order;
+  }
+  if (["confirming", "completed", "fulfilling", "fulfillment_failed"].includes(nextStatus)) {
+    await clearAutomaticBlocksForOrder(updatedOrder);
   }
   broadcastOrderUpdate("order_updated", updatedOrder);
   notifyTelegramOrder(updatedOrder, true);
@@ -1350,6 +1405,50 @@ export async function registerRoutes(
 ): Promise<Server> {
   httpServer.once("close", stopOrderPolling);
 
+  app.get("/api/security/status", async (req, res) => {
+    try {
+      const auth = getRequestSession(req);
+      const identity = visitorTracking(req, auth?.session.role);
+      const securityIdentity = { ip: identity.ipAddress, userId: auth?.session.userId, email: auth?.session.email, role: auth?.session.role };
+      const automaticBlock = await applyAutomaticAttemptProtection(securityIdentity);
+      if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, securityIdentity);
+      const block = await findBlock(securityIdentity);
+      if (!block) return res.json({ blocked: false });
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.now()) / 1000))));
+      return res.json({ blocked: true, expiresAt: block.expiresAt, reason: block.reason });
+    } catch {
+      return res.status(503).json({ error: "Security status is temporarily unavailable" });
+    }
+  });
+
+  app.get("/api/security/settings", requireAdmin, async (_req, res) => {
+    try { res.json(await getSecurityConfig()); }
+    catch { res.status(503).json({ error: "Security settings are temporarily unavailable" }); }
+  });
+  app.put("/api/security/settings", requireAdmin, async (req, res) => {
+    try {
+      const input = z.object({ enabled: z.boolean(), attemptLimit: z.number().int().min(2).max(100), windowMinutes: z.number().int().min(1).max(10080), waitMinutes: z.number().int().min(0).max(10080), blockDurationMinutes: z.number().int().min(1).max(525600) }).refine(value => value.waitMinutes <= value.windowMinutes, { message: "Wait period cannot exceed the counting window", path: ["waitMinutes"] }).parse(req.body);
+      res.json(await updateSecurityDefaults(input));
+    } catch (error) {
+      res.status(error instanceof z.ZodError ? 400 : 503).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "Could not update security settings" });
+    }
+  });
+  app.post("/api/security/blocks", requireAdmin, async (req, res) => {
+    try {
+      const input = z.object({ target: z.enum(["ip", "user"]), value: z.string().trim().min(1).max(320), reason: z.string().max(300).optional(), durationMinutes: z.number().int().min(1).max(525600) }).parse(req.body);
+      const auth = getRequestSession(req);
+      const block = await addManualBlock({ ...input, createdBy: auth?.session.email || "admin" });
+      const updated = await getSecurityConfig();
+      res.status(201).json({ block, config: updated });
+    } catch (error) {
+      res.status(error instanceof z.ZodError ? 400 : 400).json({ error: error instanceof Error ? error.message : "Could not add block" });
+    }
+  });
+  app.delete("/api/security/blocks/:id", requireAdmin, async (req, res) => {
+    try { res.json(await removeSecurityBlock(req.params.id)); }
+    catch { res.status(503).json({ error: "Could not remove block" }); }
+  });
+
   app.use("/api", async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     const header = req.headers.authorization;
@@ -1365,6 +1464,20 @@ export async function registerRoutes(
     }
   });
 
+  app.use("/api", async (req, res, next) => {
+    if (["/security/status", "/payments/ipn", "/auth/login", "/auth/session"].includes(req.path)) return next();
+    const session = getRequestSession(req)?.session;
+    const visitor = visitorTracking(req, session?.role);
+    try {
+      const block = await findBlock({ ip: visitor.ipAddress, userId: session?.userId, email: session?.email, role: session?.role });
+      if (!block) return next();
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.now()) / 1000))));
+      return res.status(403).json({ blocked: true, expiresAt: block.expiresAt, reason: block.reason });
+    } catch {
+      return res.status(503).json({ error: "Access verification is temporarily unavailable" });
+    }
+  });
+
   // Apply the API budget after resolving an account so signed-in users have
   // independent limits even when they share a network address.
   app.use("/api", apiLimiter);
@@ -1374,6 +1487,8 @@ export async function registerRoutes(
   // Authentication endpoints
   app.post("/api/auth/register", requireSameOriginBrowserMutation, authLimiter, checkBruteForce, async (req, res) => {
     try {
+      const attemptedIp = visitorTracking(req).ipAddress;
+      if (await findBlock({ ip: attemptedIp })) return res.status(403).json({ error: "Access is temporarily restricted" });
       const validatedData = registerUserSchema.parse(req.body);
       
       // Verify reCAPTCHA
@@ -1457,6 +1572,12 @@ export async function registerRoutes(
       if (!isValidPassword) {
         recordFailedLogin(req);
         return res.status(401).json({ error: "Invalid email or password" });
+      }
+
+      // Resolve the account before applying a network block so an administrator
+      // can still sign in and remove an accidental IP restriction.
+      if (user.role !== "admin" && await findBlock({ ip: visitorTracking(req).ipAddress, email: user.email.trim().toLowerCase(), role: user.role })) {
+        return res.status(403).json({ error: "Access is temporarily restricted" });
       }
 
       // Check if user is banned
@@ -3687,6 +3808,7 @@ export async function registerRoutes(
 
   // Create payment
   app.post("/api/payments/create", requireSameOriginBrowserMutation, paymentLimiter, async (req, res) => {
+    let releaseCheckoutLock: (() => void) | undefined;
     try {
       const request = z.object({
         currency: z.string().min(1).max(20),
@@ -3710,6 +3832,12 @@ export async function registerRoutes(
       }
       const { currency, orderId, email, productId, quantity, items, paymentMethod } = request;
       const auth = getRequestSession(req);
+      const requestVisitor = visitorTracking(req, auth?.session.role);
+      const attemptIdentity = { ip: requestVisitor.ipAddress, userId: auth?.session.userId, email: auth?.session.email || email, role: auth?.session.role };
+      releaseCheckoutLock = await acquireCheckoutAttemptLock(attemptIdentity);
+      const createdBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+      if (createdBlock) void notifyTelegramSecurityBlock(createdBlock, attemptIdentity);
+      if (await findBlock(attemptIdentity)) return res.status(403).json({ error: "Ordering is temporarily unavailable for this network or account" });
 
       const requestedItems = checkoutItemsSchema.parse(
         Array.isArray(items) && items.length > 0
@@ -3827,6 +3955,7 @@ export async function registerRoutes(
           console.error("Credit notification processing failed:", error),
         );
         const fulfilledOrder = await fulfillCompletedOrder(purchase.order.orderId);
+        await clearAutomaticBlocksForOrder(purchase.order);
         return res.json({
           creditPayment: true,
           payment_status: "finished",
@@ -3889,6 +4018,8 @@ export async function registerRoutes(
       } catch (error) {
         const failedOrder = await storage.updateOrderByOrderId(orderId, { status: "failed" });
         if (failedOrder) notifyTelegramOrder(failedOrder, true);
+        const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+        if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
         throw error;
       }
 
@@ -3899,6 +4030,8 @@ export async function registerRoutes(
         payAmount: payment.pay_amount,
       });
       if (!newOrder) throw new Error("Order could not be finalized");
+      const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+      if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
 
       // Broadcast order creation to admin subscribers
       broadcastOrderUpdate("order_created", newOrder);
@@ -3915,6 +4048,8 @@ export async function registerRoutes(
       }
       console.error("Error creating payment:", error);
       res.status(500).json({ error: error.message || "Failed to create payment" });
+    } finally {
+      releaseCheckoutLock?.();
     }
   });
 

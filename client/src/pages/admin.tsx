@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Package, DollarSign, BarChart3, Settings, ShoppingBag, ClipboardList, CheckCircle2, Clock, Mail, TrendingUp, Calendar, CalendarDays, Users, Database, Loader2, MessageCircle, Download, Bot, Images, Link2, Megaphone } from "lucide-react";
+import { Plus, Package, DollarSign, BarChart3, Settings, ShoppingBag, ClipboardList, CheckCircle2, Clock, Mail, TrendingUp, Calendar, CalendarDays, Users, Database, Loader2, MessageCircle, Download, Bot, Images, Link2, Megaphone, ShieldAlert } from "lucide-react";
 import { UsersTable } from "@/components/admin/users-table";
 import { CreditLogs } from "@/components/admin/credit-logs";
 import { useCreditUpdates } from "@/hooks/use-credit-updates";
@@ -34,6 +34,7 @@ import { UnlimitedAccessSettings } from "@/components/admin/unlimited-access-set
 import { ImageLibrary } from "@/components/admin/image-library";
 import { ReferralLinks } from "@/components/admin/referral-links";
 import { MailMarketing } from "@/components/admin/mail-marketing";
+import { SecuritySettings } from "@/components/admin/security-settings";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
 import { Palette, Star } from "lucide-react";
 
@@ -49,6 +50,7 @@ const adminTabs = [
   { value: "images", label: "Images", icon: Images },
   { value: "referrals", label: "Link", icon: Link2 },
   { value: "marketing", label: "Mail marketing", icon: Megaphone },
+  { value: "security", label: "Security", icon: ShieldAlert },
   { value: "settings", label: "Settings", icon: Settings },
   { value: "token-access", label: "Token access", icon: Bot },
   { value: "unlimited-access", label: "Unlimited access", icon: Bot },
@@ -725,6 +727,10 @@ export default function Admin() {
 
             <TabsContent value="marketing">
               <MailMarketing />
+            </TabsContent>
+
+            <TabsContent value="security">
+              <SecuritySettings />
             </TabsContent>
 
             <TabsContent value="settings">

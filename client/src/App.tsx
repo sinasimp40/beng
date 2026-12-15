@@ -16,6 +16,7 @@ import ResetPassword from "@/pages/reset-password";
 import Reviews from "@/pages/reviews";
 import StatusPage from "@/pages/status";
 import RedeemCodePage from "@/pages/redeem-code";
+import { SecurityBlockedPage, SecurityGate } from "@/components/security-gate";
 
 function Router() {
   return (
@@ -27,6 +28,7 @@ function Router() {
       <Route path="/reviews" component={Reviews} />
       <Route path="/status" component={StatusPage} />
       <Route path="/redeem-code" component={RedeemCodePage} />
+      <Route path="/security-preview" component={SecurityBlockedPage} />
       <Route component={NotFound} />
     </Switch>
   );
@@ -50,7 +52,7 @@ function App() {
             <CartProvider>
               <TooltipProvider>
                 <Toaster />
-                <Router />
+                <SecurityGate><Router /></SecurityGate>
               </TooltipProvider>
             </CartProvider>
           </AuthProvider>
