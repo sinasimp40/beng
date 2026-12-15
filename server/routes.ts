@@ -1341,6 +1341,23 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+async function requireVerifiedSecurityAdmin(req: Request, res: Response, next: NextFunction) {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && !isSameOriginBrowserRequest(req)) {
+    return res.status(403).json({ error: "Admin changes must come from this site" });
+  }
+  const auth = getRequestSession(req);
+  if (!auth) return res.status(401).json({ error: "Unauthorized" });
+  try {
+    const verified = await validateSessionWithUser(auth.token);
+    if (!verified) return res.status(401).json({ error: "Session expired. Please sign in again." });
+    if (verified.user.role !== "admin") return res.status(403).json({ error: "Forbidden - Admin access required" });
+    (req as Request & { verifiedUser?: typeof verified.user }).verifiedUser = verified.user;
+    next();
+  } catch {
+    return res.status(503).json({ error: "Account verification is temporarily unavailable" });
+  }
+}
+
 // Broadcast product updates to all subscribers
 function broadcastProductUpdate(eventType: "product_created" | "product_updated" | "product_deleted", product: any) {
   // All consumers refetch their authorized API; the public stream carries no inventory.
@@ -1421,11 +1438,11 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/security/settings", requireAdmin, async (_req, res) => {
+  app.get("/api/security/settings", requireVerifiedSecurityAdmin, async (_req, res) => {
     try { res.json(await getSecurityConfig()); }
     catch { res.status(503).json({ error: "Security settings are temporarily unavailable" }); }
   });
-  app.put("/api/security/settings", requireAdmin, async (req, res) => {
+  app.put("/api/security/settings", requireVerifiedSecurityAdmin, async (req, res) => {
     try {
       const input = z.object({ enabled: z.boolean(), attemptLimit: z.number().int().min(2).max(100), windowMinutes: z.number().int().min(1).max(10080), blockDurationMinutes: z.number().int().min(1).max(525600), supportTelegram: z.string().max(80).transform(value => normalizeSupportTelegram(value)).refine((value): value is string => value !== null, { message: "Enter a Telegram username, @username, or https://t.me/username" }) }).parse(req.body);
       res.json(await updateSecurityDefaults(input));
@@ -1433,7 +1450,7 @@ export async function registerRoutes(
       res.status(error instanceof z.ZodError ? 400 : 503).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "Could not update security settings" });
     }
   });
-  app.post("/api/security/blocks", requireAdmin, async (req, res) => {
+  app.post("/api/security/blocks", requireVerifiedSecurityAdmin, async (req, res) => {
     try {
       const input = z.object({ target: z.enum(["ip", "user"]), value: z.string().trim().min(1).max(320), reason: z.string().max(300).optional(), durationMinutes: z.number().int().min(1).max(525600) }).parse(req.body);
       const auth = getRequestSession(req);
@@ -1444,7 +1461,7 @@ export async function registerRoutes(
       res.status(error instanceof z.ZodError ? 400 : 400).json({ error: error instanceof Error ? error.message : "Could not add block" });
     }
   });
-  app.delete("/api/security/blocks/:id", requireAdmin, async (req, res) => {
+  app.delete("/api/security/blocks/:id", requireVerifiedSecurityAdmin, async (req, res) => {
     try { res.json(await removeSecurityBlock(req.params.id)); }
     catch { res.status(503).json({ error: "Could not remove block" }); }
   });
