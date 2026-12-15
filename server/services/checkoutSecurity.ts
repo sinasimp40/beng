@@ -7,8 +7,8 @@ import { orders, settings } from "@shared/schema";
 const STORAGE_KEY = "checkout_security_v1";
 export type BlockTarget = "ip" | "user";
 export interface SecurityBlock { id: string; target: BlockTarget; value: string; reason: string; createdAt: string; expiresAt: string; createdBy: string }
-export interface SecurityConfig { enabled: boolean; attemptLimit: number; windowMinutes: number; waitMinutes: number; blockDurationMinutes: number; manualBlocks: SecurityBlock[]; autoBlocks: SecurityBlock[]; updatedAt: string }
-const defaults: SecurityConfig = { enabled: true, attemptLimit: 5, windowMinutes: 30, waitMinutes: 5, blockDurationMinutes: 60, manualBlocks: [], autoBlocks: [], updatedAt: new Date(0).toISOString() };
+export interface SecurityConfig { enabled: boolean; attemptLimit: number; windowMinutes: number; blockDurationMinutes: number; supportTelegram: string; manualBlocks: SecurityBlock[]; autoBlocks: SecurityBlock[]; updatedAt: string }
+const defaults: SecurityConfig = { enabled: true, attemptLimit: 5, windowMinutes: 30, blockDurationMinutes: 60, supportTelegram: "", manualBlocks: [], autoBlocks: [], updatedAt: new Date(0).toISOString() };
 let cachedConfig: SecurityConfig | null = null;
 let cacheUntil = 0;
 const automaticCheckAt = new Map<string, number>();
@@ -19,7 +19,7 @@ function isBlock(value: any): value is SecurityBlock {
 function parseConfig(value?: string): SecurityConfig {
   try {
     const saved = JSON.parse(value || "{}");
-    return { enabled: saved.enabled !== false, attemptLimit: Math.max(2, Math.min(100, Math.trunc(Number(saved.attemptLimit) || 5))), windowMinutes: Math.max(1, Math.min(10080, Math.trunc(Number(saved.windowMinutes) || 30))), waitMinutes: saved.waitMinutes == null ? 5 : Math.max(0, Math.min(1440, Math.trunc(Number(saved.waitMinutes) || 0))), blockDurationMinutes: Math.max(1, Math.min(525600, Math.trunc(Number(saved.blockDurationMinutes) || 60))), manualBlocks: Array.isArray(saved.manualBlocks) ? saved.manualBlocks.filter(isBlock).slice(-500) : [], autoBlocks: Array.isArray(saved.autoBlocks) ? saved.autoBlocks.filter(isBlock).slice(-500) : [], updatedAt: typeof saved.updatedAt === "string" ? saved.updatedAt : new Date(0).toISOString() };
+    return { enabled: saved.enabled !== false, attemptLimit: Math.max(2, Math.min(100, Math.trunc(Number(saved.attemptLimit) || 5))), windowMinutes: Math.max(1, Math.min(10080, Math.trunc(Number(saved.windowMinutes) || 30))), blockDurationMinutes: Math.max(1, Math.min(525600, Math.trunc(Number(saved.blockDurationMinutes) || 60))), supportTelegram: typeof saved.supportTelegram === "string" ? saved.supportTelegram.slice(0, 80) : "", manualBlocks: Array.isArray(saved.manualBlocks) ? saved.manualBlocks.filter(isBlock).slice(-500) : [], autoBlocks: Array.isArray(saved.autoBlocks) ? saved.autoBlocks.filter(isBlock).slice(-500) : [], updatedAt: typeof saved.updatedAt === "string" ? saved.updatedAt : new Date(0).toISOString() };
   } catch { return { ...defaults }; }
 }
 async function loadRecord() {
@@ -57,9 +57,16 @@ export async function getSecurityConfig() {
   cacheUntil = Date.now() + 1000;
   return cachedConfig;
 }
-export async function updateSecurityDefaults(input: Partial<Pick<SecurityConfig, "enabled" | "attemptLimit" | "windowMinutes" | "waitMinutes" | "blockDurationMinutes">>) {
+export function normalizeSupportTelegram(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const username = trimmed.startsWith("https://t.me/") ? trimmed.slice(13) : trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(username)) return null;
+  return `https://t.me/${username}`;
+}
+export async function updateSecurityDefaults(input: Partial<Pick<SecurityConfig, "enabled" | "attemptLimit" | "windowMinutes" | "blockDurationMinutes" | "supportTelegram">>) {
   const config = await getSecurityConfig();
-  return saveConfig({ ...config, enabled: input.enabled ?? config.enabled, attemptLimit: input.attemptLimit ?? config.attemptLimit, windowMinutes: input.windowMinutes ?? config.windowMinutes, waitMinutes: input.waitMinutes ?? config.waitMinutes, blockDurationMinutes: input.blockDurationMinutes ?? config.blockDurationMinutes });
+  return saveConfig({ ...config, enabled: input.enabled ?? config.enabled, attemptLimit: input.attemptLimit ?? config.attemptLimit, windowMinutes: input.windowMinutes ?? config.windowMinutes, blockDurationMinutes: input.blockDurationMinutes ?? config.blockDurationMinutes, supportTelegram: input.supportTelegram ?? config.supportTelegram });
 }
 export async function addManualBlock(input: { target: BlockTarget; value: string; reason?: string; durationMinutes: number; createdBy: string }) {
   const identity = validBlockIdentity(input.target, input.value);
@@ -138,19 +145,19 @@ export async function acquireCheckoutAttemptLock(identity: { ip: string | null; 
     })();
   };
 }
-export async function applyAutomaticAttemptProtection(identity: { ip: string | null; userId?: string; email?: string; role?: string }) {
+export async function applyAutomaticAttemptProtection(identity: { ip: string | null; userId?: string; email?: string; role?: string }, forceCheck = false) {
   if (identity.role === "admin") return null;
   const identityKey = identity.userId ? `user:${identity.userId}` : identity.email ? `email:${identity.email.toLowerCase()}` : identity.ip ? `ip:${identity.ip}` : null;
   if (!identityKey) return null;
   const now = Date.now();
-  if ((automaticCheckAt.get(identityKey) || 0) > now - 10_000) return null;
+  if (!forceCheck && (automaticCheckAt.get(identityKey) || 0) > now - 10_000) return null;
   automaticCheckAt.set(identityKey, now);
   if (automaticCheckAt.size > 5000) {
     for (const [key, checkedAt] of automaticCheckAt) if (checkedAt <= now - 60_000) automaticCheckAt.delete(key);
   }
   const config = await getSecurityConfig();
   if (!config.enabled) return null;
-  const counts = await countRecentAttempts(identity, new Date(now - config.windowMinutes * 60_000), new Date(now - config.waitMinutes * 60_000));
+  const counts = await countRecentAttempts(identity, new Date(now - config.windowMinutes * 60_000), new Date(now));
   const target: BlockTarget | null = (identity.userId || identity.email) && counts.userCount >= config.attemptLimit
     ? "user" : identity.ip && counts.ipCount >= config.attemptLimit ? "ip" : null;
   return createAutomaticAttemptBlock(identity, target, counts, config);

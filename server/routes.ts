@@ -28,7 +28,7 @@ import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./vis
 import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
-import { acquireCheckoutAttemptLock, addManualBlock, applyAutomaticAttemptProtection, clearAutomaticBlocksForOrder, countRecentAttempts, findBlock, getRecentUnconfirmedOrders, getSecurityConfig, removeSecurityBlock, updateSecurityDefaults, type SecurityBlock } from "./services/checkoutSecurity";
+import { acquireCheckoutAttemptLock, addManualBlock, applyAutomaticAttemptProtection, clearAutomaticBlocksForOrder, countRecentAttempts, findBlock, getRecentUnconfirmedOrders, getSecurityConfig, normalizeSupportTelegram, removeSecurityBlock, updateSecurityDefaults, type SecurityBlock } from "./services/checkoutSecurity";
 
 const usageCookieNames = new Set<string>();
 
@@ -315,10 +315,9 @@ async function notifyTelegramSecurityBlock(
     const config = await getSecurityConfig();
     const now = Date.now();
     const since = new Date(now - config.windowMinutes * 60_000);
-    const waitEnd = new Date(now - config.waitMinutes * 60_000);
     const [counts, orders] = await Promise.all([
-      countRecentAttempts(identity, since, waitEnd),
-      getRecentUnconfirmedOrders(identity, since, waitEnd, 30),
+      countRecentAttempts(identity, since, new Date(now)),
+      getRecentUnconfirmedOrders(identity, since, new Date(now), 30),
     ]);
     if (!orders.length) return;
     const count = block.target === "user" ? counts.userCount : counts.ipCount;
@@ -1415,7 +1414,8 @@ export async function registerRoutes(
       const block = await findBlock(securityIdentity);
       if (!block) return res.json({ blocked: false });
       res.setHeader("Retry-After", String(Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.now()) / 1000))));
-      return res.json({ blocked: true, expiresAt: block.expiresAt, reason: block.reason });
+      const config = await getSecurityConfig();
+      return res.json({ blocked: true, supportTelegram: config.supportTelegram });
     } catch {
       return res.status(503).json({ error: "Security status is temporarily unavailable" });
     }
@@ -1427,7 +1427,7 @@ export async function registerRoutes(
   });
   app.put("/api/security/settings", requireAdmin, async (req, res) => {
     try {
-      const input = z.object({ enabled: z.boolean(), attemptLimit: z.number().int().min(2).max(100), windowMinutes: z.number().int().min(1).max(10080), waitMinutes: z.number().int().min(0).max(10080), blockDurationMinutes: z.number().int().min(1).max(525600) }).refine(value => value.waitMinutes <= value.windowMinutes, { message: "Wait period cannot exceed the counting window", path: ["waitMinutes"] }).parse(req.body);
+      const input = z.object({ enabled: z.boolean(), attemptLimit: z.number().int().min(2).max(100), windowMinutes: z.number().int().min(1).max(10080), blockDurationMinutes: z.number().int().min(1).max(525600), supportTelegram: z.string().max(80).transform(value => normalizeSupportTelegram(value)).refine((value): value is string => value !== null, { message: "Enter a Telegram username, @username, or https://t.me/username" }) }).parse(req.body);
       res.json(await updateSecurityDefaults(input));
     } catch (error) {
       res.status(error instanceof z.ZodError ? 400 : 503).json({ error: error instanceof z.ZodError ? error.errors[0]?.message : "Could not update security settings" });
@@ -3835,7 +3835,7 @@ export async function registerRoutes(
       const requestVisitor = visitorTracking(req, auth?.session.role);
       const attemptIdentity = { ip: requestVisitor.ipAddress, userId: auth?.session.userId, email: auth?.session.email || email, role: auth?.session.role };
       releaseCheckoutLock = await acquireCheckoutAttemptLock(attemptIdentity);
-      const createdBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+      const createdBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
       if (createdBlock) void notifyTelegramSecurityBlock(createdBlock, attemptIdentity);
       if (await findBlock(attemptIdentity)) return res.status(403).json({ error: "Ordering is temporarily unavailable for this network or account" });
 
@@ -4018,7 +4018,7 @@ export async function registerRoutes(
       } catch (error) {
         const failedOrder = await storage.updateOrderByOrderId(orderId, { status: "failed" });
         if (failedOrder) notifyTelegramOrder(failedOrder, true);
-        const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+        const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
         if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
         throw error;
       }
@@ -4030,7 +4030,7 @@ export async function registerRoutes(
         payAmount: payment.pay_amount,
       });
       if (!newOrder) throw new Error("Order could not be finalized");
-      const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity);
+      const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
       if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
 
       // Broadcast order creation to admin subscribers

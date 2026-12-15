@@ -28,7 +28,7 @@ function Router() {
       <Route path="/reviews" component={Reviews} />
       <Route path="/status" component={StatusPage} />
       <Route path="/redeem-code" component={RedeemCodePage} />
-      <Route path="/security-preview" component={SecurityBlockedPage} />
+      <Route path="/security-preview">{() => <SecurityBlockedPage />}</Route>
       <Route component={NotFound} />
     </Switch>
   );

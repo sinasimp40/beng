@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Loader2, Shield, Trash2 } from "lucide-react";
 
 interface Block { id: string; target: "ip" | "user"; value: string; reason: string; createdAt: string; expiresAt: string; createdBy: string }
-interface Settings { enabled: boolean; attemptLimit: number; windowMinutes: number; waitMinutes: number; blockDurationMinutes: number; manualBlocks: Block[]; autoBlocks: Block[] }
+interface Settings { enabled: boolean; attemptLimit: number; windowMinutes: number; blockDurationMinutes: number; supportTelegram: string; manualBlocks: Block[]; autoBlocks: Block[] }
 type DurationUnit = "minutes" | "hours" | "days";
 const durationFactor: Record<DurationUnit, number> = { minutes: 1, hours: 60, days: 1440 };
 function splitDuration(minutes: number): { value: string; unit: DurationUnit } {
@@ -26,9 +26,9 @@ export function SecuritySettings() {
   const [enabled, setEnabled] = useState(true);
   const [attemptLimit, setAttemptLimit] = useState("5");
   const [windowMinutes, setWindowMinutes] = useState("30");
-  const [waitMinutes, setWaitMinutes] = useState("5");
   const [blockDurationValue, setBlockDurationValue] = useState("1");
   const [blockDurationUnit, setBlockDurationUnit] = useState<DurationUnit>("hours");
+  const [supportTelegram, setSupportTelegram] = useState("");
   const [target, setTarget] = useState<"ip" | "user">("ip");
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
@@ -40,7 +40,7 @@ export function SecuritySettings() {
     setEnabled(data.enabled);
     setAttemptLimit(String(data.attemptLimit));
     setWindowMinutes(String(data.windowMinutes));
-    setWaitMinutes(String(data.waitMinutes));
+    setSupportTelegram(data.supportTelegram || "");
     const defaultDuration = splitDuration(data.blockDurationMinutes);
     setBlockDurationValue(defaultDuration.value);
     setBlockDurationUnit(defaultDuration.unit);
@@ -48,8 +48,8 @@ export function SecuritySettings() {
   const blocks = useMemo(() => [...(data?.manualBlocks || []), ...(data?.autoBlocks || [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [data]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["/api/security/settings"] });
   const save = useMutation({
-    mutationFn: () => apiRequest("PUT", "/api/security/settings", { enabled, attemptLimit: Number(attemptLimit), windowMinutes: Number(windowMinutes), waitMinutes: Number(waitMinutes), blockDurationMinutes: Number(blockDurationValue) * durationFactor[blockDurationUnit] }),
-    onSuccess: async response => { const saved = await response.json() as Settings; setEnabled(saved.enabled); setAttemptLimit(String(saved.attemptLimit)); setWindowMinutes(String(saved.windowMinutes)); setWaitMinutes(String(saved.waitMinutes)); const defaultDuration = splitDuration(saved.blockDurationMinutes); setBlockDurationValue(defaultDuration.value); setBlockDurationUnit(defaultDuration.unit); await refresh(); toast({ title: "Security settings saved" }); },
+    mutationFn: () => apiRequest("PUT", "/api/security/settings", { enabled, attemptLimit: Number(attemptLimit), windowMinutes: Number(windowMinutes), blockDurationMinutes: Number(blockDurationValue) * durationFactor[blockDurationUnit], supportTelegram }),
+    onSuccess: async response => { const saved = await response.json() as Settings; setEnabled(saved.enabled); setAttemptLimit(String(saved.attemptLimit)); setWindowMinutes(String(saved.windowMinutes)); setSupportTelegram(saved.supportTelegram || ""); const defaultDuration = splitDuration(saved.blockDurationMinutes); setBlockDurationValue(defaultDuration.value); setBlockDurationUnit(defaultDuration.unit); await refresh(); toast({ title: "Security settings saved" }); },
     onError: (error: Error) => toast({ title: "Could not save settings", description: error.message, variant: "destructive" }),
   });
   const add = useMutation({
@@ -65,13 +65,13 @@ export function SecuritySettings() {
   return <div className="space-y-6">
     <Card><CardHeader><CardTitle className="flex items-center gap-2"><Shield className="h-5 w-5" /> Checkout protection</CardTitle><CardDescription>Repeated unconfirmed order attempts are counted per account and per IP. Confirmed payments are excluded. Admin accounts are exempt.</CardDescription></CardHeader><CardContent className="space-y-5">
       <div className="flex items-center justify-between rounded-lg border p-4"><div><Label htmlFor="security-enabled">Automatic protection</Label><p className="text-sm text-muted-foreground">Restrict checkout when the configured attempt limit is reached.</p></div><Switch id="security-enabled" checked={enabled} onCheckedChange={setEnabled} /></div>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-3">
         <div className="space-y-2"><Label htmlFor="security-attempt-limit">Unconfirmed attempts before block</Label><Input id="security-attempt-limit" type="number" min={2} max={100} value={attemptLimit} onChange={event => setAttemptLimit(event.target.value)} /></div>
-        <div className="space-y-2"><Label htmlFor="security-window">Counting window (minutes)</Label><Input id="security-window" type="number" min={1} max={10080} value={windowMinutes} onChange={event => setWindowMinutes(event.target.value)} /></div>
-        <div className="space-y-2"><Label htmlFor="security-wait">Wait before counting an order (minutes)</Label><Input id="security-wait" type="number" min={0} max={1440} value={waitMinutes} onChange={event => setWaitMinutes(event.target.value)} /></div>
+        <div className="space-y-2"><Label htmlFor="security-window">Time window for these orders (minutes)</Label><Input id="security-window" type="number" min={1} max={10080} value={windowMinutes} onChange={event => setWindowMinutes(event.target.value)} /><p className="text-xs text-muted-foreground">All attempts must happen within this time. The block applies as soon as the limit is reached.</p></div>
         <div className="space-y-2"><Label htmlFor="security-duration">Default block duration</Label><div className="flex gap-2"><Input id="security-duration" type="number" min={1} max={blockDurationUnit === "days" ? 365 : blockDurationUnit === "hours" ? 8760 : 525600} value={blockDurationValue} onChange={event => setBlockDurationValue(event.target.value)} /><Select value={blockDurationUnit} onValueChange={v => setBlockDurationUnit(v as DurationUnit)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="minutes">Minutes</SelectItem><SelectItem value="hours">Hours</SelectItem><SelectItem value="days">Days</SelectItem></SelectContent></Select></div></div>
-      </div><p className="text-xs text-muted-foreground">Orders only count if they remain unconfirmed for the wait period. We check automatically while the site is open. Changing defaults does not extend active blocks.</p>
-      <Button onClick={() => save.mutate()} disabled={save.isPending || !Number.isInteger(Number(attemptLimit)) || !Number.isInteger(Number(windowMinutes)) || !Number.isInteger(Number(waitMinutes)) || !Number.isInteger(Number(blockDurationValue)) || Number(blockDurationValue) < 1 || Number(blockDurationValue) * durationFactor[blockDurationUnit] > 525600}>{save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save protection settings</Button>
+      </div><p className="text-xs text-muted-foreground">Only unpaid or unconfirmed orders are counted. A confirmed payment is excluded. Changing defaults does not extend active blocks.</p>
+      <div className="max-w-xl space-y-2"><Label htmlFor="security-telegram">Support Telegram link or username</Label><Input id="security-telegram" value={supportTelegram} onChange={event => setSupportTelegram(event.target.value)} placeholder="@yourusername or https://t.me/yourusername" maxLength={80} /><p className="text-xs text-muted-foreground">This contact appears on the unavailable page for blocked visitors. Leave blank to show the general support message.</p></div>
+      <Button onClick={() => save.mutate()} disabled={save.isPending || !Number.isInteger(Number(attemptLimit)) || !Number.isInteger(Number(windowMinutes)) || !Number.isInteger(Number(blockDurationValue)) || Number(blockDurationValue) < 1 || Number(blockDurationValue) * durationFactor[blockDurationUnit] > 525600}>{save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save protection settings</Button>
     </CardContent></Card>
     <Card><CardHeader><CardTitle>Block an IP or account</CardTitle><CardDescription>A block restricts site access for that IP or account. Existing payment confirmations and webhooks continue to work.</CardDescription></CardHeader><CardContent className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
