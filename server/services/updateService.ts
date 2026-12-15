@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
+import { shouldSyncDatabaseSchema } from "./schemaSync";
 
 export interface UpdateProgress {
   jobId: string;
@@ -487,62 +488,77 @@ export async function applyUpdate(
       await emit({ jobId, type: "applying", progress: 88, message: `Removed ${filesRemoved} obsolete files`, details: `${filesUpdated} updated, ${filesRemoved} removed` });
     }
 
-    await emitRange(89, 93, "rebuilding", "Syncing database schema...");
-
-    try {
-      execSync("npx drizzle-kit push --force", {
-        cwd: baseDir,
-        // Schema introspection can take longer than a minute on a busy VPS.
-        // Keep the updater alive long enough for Drizzle to finish safely.
-        timeout: 180000,
-        stdio: "pipe",
-        env: execEnv,
+    const databaseSchemaFiles = ["shared/schema.ts", "drizzle.config.ts"];
+    const schemaSyncNeeded = databaseSchemaFiles.some(filePath => {
+      const previousPath = path.join(backupDir, filePath);
+      const nextPath = path.join(stagingDir, filePath);
+      return shouldSyncDatabaseSchema({
+        previousContent: fs.existsSync(previousPath) ? fs.readFileSync(previousPath) : null,
+        nextContent: fs.existsSync(nextPath) ? fs.readFileSync(nextPath) : null,
+        nextFileExists: remoteFilePaths.has(filePath),
       });
-    } catch (dbErr: any) {
-      const stdout = dbErr.stdout?.toString() || "";
-      const stderr = dbErr.stderr?.toString() || "";
-      const errMsg = (stderr || stdout || dbErr.message || "Unknown DB sync error").trim();
-      console.error("[Update] drizzle-kit push failed; restoring previous files:", errMsg);
+    });
 
-      const currentTracked = getLocalTrackedFiles(baseDir);
-      const backedUpSet = new Set(backedUpFiles);
-      for (const curFile of currentTracked) {
-        if (!backedUpSet.has(curFile)) {
+    if (schemaSyncNeeded) {
+      await emitRange(89, 93, "rebuilding", "Syncing database schema...");
+      try {
+        execSync("npx drizzle-kit push --force", {
+          cwd: baseDir,
+          // Schema introspection can take longer than a minute on a busy VPS.
+          // Keep the updater alive long enough for Drizzle to finish safely.
+          timeout: 180000,
+          maxBuffer: 10 * 1024 * 1024,
+          stdio: "pipe",
+          env: execEnv,
+        });
+      } catch (dbErr: any) {
+        const stdout = dbErr.stdout?.toString() || "";
+        const stderr = dbErr.stderr?.toString() || "";
+        const errMsg = (stderr || stdout || dbErr.message || "Unknown DB sync error").trim();
+        console.error("[Update] drizzle-kit push failed; restoring previous files:", errMsg);
+
+        const currentTracked = getLocalTrackedFiles(baseDir);
+        const backedUpSet = new Set(backedUpFiles);
+        for (const curFile of currentTracked) {
+          if (!backedUpSet.has(curFile)) {
+            try {
+              const fullPath = path.resolve(baseDir, curFile);
+              fs.unlinkSync(fullPath);
+              const dir = path.dirname(fullPath);
+              try { if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch {}
+            } catch {}
+          }
+        }
+        for (const filePath of backedUpFiles) {
           try {
-            const fullPath = path.resolve(baseDir, curFile);
-            fs.unlinkSync(fullPath);
-            const dir = path.dirname(fullPath);
-            try { if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch {}
+            const backupPath = path.join(backupDir, filePath);
+            const localPath = path.resolve(baseDir, filePath);
+            if (fs.existsSync(backupPath)) {
+              const dir = path.dirname(localPath);
+              if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+              fs.copyFileSync(backupPath, localPath);
+            }
           } catch {}
         }
-      }
-      for (const filePath of backedUpFiles) {
-        try {
-          const backupPath = path.join(backupDir, filePath);
-          const localPath = path.resolve(baseDir, filePath);
-          if (fs.existsSync(backupPath)) {
-            const dir = path.dirname(localPath);
-            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-            fs.copyFileSync(backupPath, localPath);
-          }
-        } catch {}
-      }
-      if (originalPackageJson !== null) {
-        try { fs.writeFileSync(path.join(baseDir, "package.json"), originalPackageJson, "utf-8"); } catch {}
-      }
+        if (originalPackageJson !== null) {
+          try { fs.writeFileSync(path.join(baseDir, "package.json"), originalPackageJson, "utf-8"); } catch {}
+        }
         if (originalPackageLock !== null) {
-        try { fs.writeFileSync(path.join(baseDir, "package-lock.json"), originalPackageLock, "utf-8"); } catch {}
+          try { fs.writeFileSync(path.join(baseDir, "package-lock.json"), originalPackageLock, "utf-8"); } catch {}
+        }
+        try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+        try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+        await emit({
+          jobId,
+          type: "error",
+          progress: 93,
+          message: "Database schema update failed. Previous application files were restored.",
+          details: errMsg.substring(0, 500),
+        });
+        return { success: false, filesUpdated: 0, newCommit: latestCommit, error: errMsg };
       }
-      try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
-      try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
-      await emit({
-        jobId,
-        type: "error",
-        progress: 93,
-        message: "Database schema update failed. Previous application files were restored.",
-        details: errMsg.substring(0, 500),
-      });
-      return { success: false, filesUpdated: 0, newCommit: latestCommit, error: errMsg };
+    } else {
+      await emitRange(89, 93, "rebuilding", "Database schema is unchanged; skipping schema sync.");
     }
 
     try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
