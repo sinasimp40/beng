@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Switch, Route } from "wouter";
 import { queryClient } from "./lib/queryClient";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/lib/theme";
@@ -16,7 +16,15 @@ import ResetPassword from "@/pages/reset-password";
 import Reviews from "@/pages/reviews";
 import StatusPage from "@/pages/status";
 import RedeemCodePage from "@/pages/redeem-code";
-import { SecurityGate, SecurityPagePreview } from "@/components/security-gate";
+import { SecurityBlockedPage, SecurityGate } from "@/components/security-gate";
+
+function SecurityPagePreview() {
+  const { data } = useQuery<{ supportTelegram?: string }>({
+    queryKey: ["/api/security/settings"],
+    staleTime: 0,
+  });
+  return <SecurityBlockedPage supportTelegram={data?.supportTelegram} />;
+}
 
 function Router() {
   return (

@@ -4,7 +4,6 @@ import { useLocation } from "wouter";
 import { useShopSettings } from "@/hooks/use-shop-settings";
 
 interface BlockStatus { blocked: boolean; supportTelegram?: string }
-interface SecuritySettingsPreview { supportTelegram?: string }
 
 export function SecurityBlockedPage({ supportTelegram = "" }: { supportTelegram?: string } = {}) {
   const { shopName, shopLogo } = useShopSettings();
@@ -22,14 +21,6 @@ export function SecurityBlockedPage({ supportTelegram = "" }: { supportTelegram?
       </div>
     </section>
   </main>;
-}
-
-export function SecurityPagePreview() {
-  const { data } = useQuery<SecuritySettingsPreview>({
-    queryKey: ["/api/security/settings"],
-    staleTime: 0,
-  });
-  return <SecurityBlockedPage supportTelegram={data?.supportTelegram} />;
 }
 
 export function SecurityGate({ children }: { children: React.ReactNode }) {
