@@ -245,7 +245,7 @@ export async function exportDatabase(
       
       // For settings table, decrypt sensitive values so they can be re-encrypted on import
       let processedData = rows as Record<string, unknown>[];
-      if (name === 'orders' || name === 'users') {
+      if (name === 'orders' || name === 'users' || name === 'creditTopups') {
         processedData = rows.map(row => sanitizeTracking(row as Record<string, unknown>, isAdministrator(row as any)));
       }
       if (name === 'settings') {
@@ -573,6 +573,8 @@ export async function importDatabase(
               await db.insert(orders).values(orderRow);
               console.log(`Inserted new order: ${orderRow.orderId}`);
             }
+          } else if (tableName === 'creditTopups') {
+            await db.insert(creditTopups).values(sanitizeTracking(row, isAdministrator(row))).onConflictDoNothing();
           } else if (tableName === 'orderItems') {
             const orderItemRow = row as any;
             const existing = await db.select().from(orderItems).where(eq(orderItems.id, orderItemRow.id));

@@ -14,7 +14,7 @@ import {
   type Order,
   type User,
 } from "@shared/schema";
-import { db } from "./db";
+import { db, type CheckoutTransaction } from "./db";
 import { InsufficientStockError } from "./storage";
 
 const NOTIFICATION_LEASE_MS = 5 * 60 * 1000;
@@ -213,11 +213,13 @@ export class CreditStorage {
   async createTopup(params: {
     userId: string;
     userEmail: string;
+    ipAddress?: string | null;
+    country?: string | null;
     amountCents: number;
     payCurrency: string;
     idempotencyKey: string;
-  }): Promise<{ topup: CreditTopup; replayed: boolean }> {
-    return db.transaction(async tx => {
+  }, transaction?: CheckoutTransaction): Promise<{ topup: CreditTopup; replayed: boolean }> {
+    const create = async (tx: CheckoutTransaction) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${params.idempotencyKey}))`);
       const operationFingerprint = fingerprint({
         type: "topup_creation",
@@ -233,17 +235,21 @@ export class CreditStorage {
         }
         return { topup: existing, replayed: true };
       }
-      const [user] = await tx.select({ id: users.id }).from(users)
+      const [user] = await tx.select({ id: users.id, role: users.role }).from(users)
         .where(eq(users.id, params.userId)).for("update");
       if (!user) throw new CreditOperationError("Top-up user no longer exists", 409);
       const [topup] = await tx.insert(creditTopups).values({
         ...params,
+        ipAddress: user.role === "admin" ? null : params.ipAddress,
+        country: user.role === "admin" ? null : params.country,
+        createdAt: new Date().toISOString(),
         operationFingerprint,
         status: "creating",
         updatedAt: new Date().toISOString(),
       }).returning();
       return { topup, replayed: false };
-    });
+    };
+    return transaction ? create(transaction) : db.transaction(create);
   }
 
   async attachTopupPayment(topupId: string, payment: {
@@ -328,7 +334,7 @@ export class CreditStorage {
       priceCurrency?: string;
       payCurrency?: string;
     },
-  ): Promise<{ topup: CreditTopup; transaction?: CreditTransaction; user?: User }> {
+  ): Promise<{ topup: CreditTopup; transaction?: CreditTransaction; user?: User; confirmationStarted?: boolean }> {
     return db.transaction(async tx => {
       const [topup] = await tx.select().from(creditTopups)
         .where(eq(creditTopups.id, topupId)).for("update");
@@ -438,7 +444,10 @@ export class CreditStorage {
           lastReconciledAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         }).where(eq(creditTopups.id, topup.id)).returning();
-        return { topup: await recordTelegramTransition(updated) };
+        return {
+          topup: await recordTelegramTransition(updated),
+          confirmationStarted: nextTelegramStatus === "confirming" && previousTelegramStatus !== "confirming",
+        };
       }
 
       const [existingTransaction] = await tx.select().from(creditTransactions)
@@ -453,7 +462,7 @@ export class CreditStorage {
           updatedAt: new Date().toISOString(),
         }).where(eq(creditTopups.id, topup.id)).returning();
         const [user] = await tx.select().from(users).where(eq(users.id, topup.userId));
-        return { topup: await recordTelegramTransition(updated), transaction: existingTransaction, user };
+        return { topup: await recordTelegramTransition(updated), transaction: existingTransaction, user, confirmationStarted: previousTelegramStatus !== "confirming" };
       }
 
       const [lockedUser] = await tx.select().from(users)
@@ -487,7 +496,7 @@ export class CreditStorage {
         lastReconciledAt: now,
         updatedAt: now,
       }).where(eq(creditTopups.id, topup.id)).returning();
-      return { topup: await recordTelegramTransition(updatedTopup), transaction, user };
+      return { topup: await recordTelegramTransition(updatedTopup), transaction, user, confirmationStarted: previousTelegramStatus !== "confirming" };
     });
   }
 

@@ -20,15 +20,15 @@ import { checkAccessKey, clearMiraiApiKey, forwardAccessApi, forwardAnthropicAcc
 import { checkVietcodKey, clearVietcodApiKey, deriveVietcodSetupProfile, forwardVietcodAnthropicApi, forwardVietcodApi, getVietcodBalance, getVietcodCatalog, getVietcodGatewayStatus, getVietcodOrder, isManagedProviderProduct, isVietcodOrderDeliverable, isVietcodProduct, newVietcodIdempotencyKey, normalizeVietcodDescription, parseVietcodSetupProfile, purchaseVietcodPackage, quoteVietcodPackage, saveVietcodApiKey, vietcodCategory, vietcodConfigured, vietcodDefaultPrice, vietcodDeliveryText, vietcodKeyHash, vietcodPackageStock, vietcodProductDescription, vietcodProductName, type VietcodSetupProfile } from "./vietcod";
 import { checkAccessProviders } from "./access-key-detection";
 import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwardMiraiSubApi, getMiraiSubCatalog, getMiraiSubGatewayStatus, getMiraiSubHistory, isMiraiSubCode, normalizeCreditHistory, previewMiraiSubCode, redeemMiraiSubCode } from "./miraisub";
-import type { Order } from "@shared/schema";
+import type { CreditTopup, Order, Product } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
 import { isStorefrontProduct, toPublicProduct, toAdminProduct, fromAdminProductInput, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
-import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, creditTopupLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
+import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
 import { deleteUploadedImage, isGeneratedImageName, listUploadedImages, saveUploadedImage, saveUploadedImageStream } from "./imageStorage";
 import { deleteMarketingCampaign, emailFromUnsubscribeToken, MarketingActionError, MARKETING_STATUSES, marketingOrigin, prepareMarketingRecipients, processMarketingCampaigns, removeMarketingRecipient, renderMarketingEmail, sanitizeMarketingHtml, saveMarketingRecipient, transitionMarketingCampaign } from "./services/marketingService";
-import { acquireCheckoutAttemptLock, addManualBlock, applyAutomaticAttemptProtection, clearAutomaticBlocksForOrder, countRecentAttempts, findBlock, getRecentUnconfirmedOrders, getSecurityConfig, normalizeSupportTelegram, removeSecurityBlock, updateSecurityDefaults, type SecurityBlock } from "./services/checkoutSecurity";
+import { addManualBlock, clearAutomaticBlocksForOrder, createCheckoutAttempt, findBlock, getSecurityConfig, isTopupConfirming, normalizeSupportTelegram, removeSecurityBlock, updateSecurityDefaults, type BlockAlert, type CheckoutIdentity } from "./services/checkoutSecurity";
 
 const usageCookieNames = new Set<string>();
 
@@ -300,41 +300,54 @@ async function notifyTelegramOrder(order: Order, isStatusChange: boolean = false
   }
 }
 
+function customerTopup({ ipAddress, country, ...topup }: CreditTopup) {
+  return topup;
+}
+
+async function releaseConfirmedTopup(topup: CreditTopup) {
+  if (!isTopupConfirming(topup)) return;
+  // Credit settlement is already committed. Security housekeeping must never
+  // fail a payment or cause an IPN retry.
+  try {
+    await clearAutomaticBlocksForOrder({
+      userId: topup.userId, email: topup.userEmail, ipAddress: topup.ipAddress, createdAt: topup.createdAt,
+    });
+  } catch {
+    console.error("Could not release an automatic top-up block");
+  }
+}
+
+async function reconcileTopup(...args: Parameters<typeof creditStorage.applyTopupGatewayStatus>) {
+  const result = await creditStorage.applyTopupGatewayStatus(...args);
+  if (result.confirmationStarted) await releaseConfirmedTopup(result.topup);
+  return result;
+}
+
 async function notifyTelegramSecurityBlock(
-  block: SecurityBlock | null,
-  identity: { ip: string | null; userId?: string; email?: string; role?: string },
+  alerts: BlockAlert[],
+  identity: CheckoutIdentity,
 ): Promise<void> {
   // Administrators are deliberately excluded before obtaining or sending any tracking data.
-  if (!block || identity.role === "admin") return;
+  if (!alerts.length || identity.role === "admin") return;
   try {
     const encryptedToken = await storage.getSetting("telegram_bot_token");
     const channelId = await storage.getSetting("telegram_channel_id");
     if (!encryptedToken || !channelId) return;
     const botToken = decryptToken(encryptedToken);
     if (!botToken) return;
-    const config = await getSecurityConfig();
-    const now = Date.now();
-    const since = new Date(now - config.windowMinutes * 60_000);
-    const [counts, orders] = await Promise.all([
-      countRecentAttempts(identity, since, new Date(now)),
-      getRecentUnconfirmedOrders(identity, since, new Date(now), 30),
-    ]);
-    if (!orders.length) return;
-    const count = block.target === "user" ? counts.userCount : counts.ipCount;
-    const orderIds = orders.slice(0, 10).map(order => order.orderId);
-    const latestOrder = orders[0];
+    const { block, attempts } = alerts[0];
+    const references = [...new Set(alerts.flatMap(alert => alert.attempts.map(row => row.reference)))];
     const durationMinutes = Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.parse(block.createdAt)) / 60_000));
     const durationLabel = durationMinutes % 1440 === 0 ? `${durationMinutes / 1440} day(s)` : durationMinutes % 60 === 0 ? `${durationMinutes / 60} hour(s)` : `${durationMinutes} minute(s)`;
     const message = [
       "🛡️ AUTOMATIC SECURITY BLOCK",
       "━━━━━━━━━━━━━━━━━━━━━",
-      `📦 Unconfirmed attempts: ${count}`,
-      `🆔 Recent order IDs: ${orderIds.join(", ")}`,
+      ...alerts.map(alert => `📦 ${alert.block.target === "ip" ? "IP" : "Account"} · ${alert.attempts.length} unconfirmed attempts`),
+      `🆔 Recent order / top-up IDs: ${references.slice(0, 10).join(", ")}`,
       `⏱️ Block duration: ${durationLabel}`,
-      `🎯 Blocked ${block.target === "ip" ? "IP" : "account"}: ${block.value}`,
       `🌐 IP: ${identity.ip || "Unavailable"}`,
-      `📧 Email: ${identity.email || latestOrder.email || "Unavailable"}`,
-      `📍 Country: ${latestOrder.country || "Unavailable"}`,
+      `📧 Email: ${identity.email || "Unavailable"}`,
+      `📍 Country: ${attempts[0].country || "Unavailable"}`,
       `🕐 ${new Date().toISOString()}`,
     ].join("\n");
     const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -989,7 +1002,7 @@ async function pollPendingOrders() {
     for (const topup of pendingTopups) {
       try {
         const status = await nowPaymentsService.getPaymentStatus(topup.paymentId!);
-        const result = await creditStorage.applyTopupGatewayStatus(topup.id, {
+        const result = await reconcileTopup(topup.id, {
           paymentId: status.payment_id.toString(),
           status: status.payment_status,
           priceAmount: status.price_amount,
@@ -1422,15 +1435,13 @@ export async function registerRoutes(
   httpServer.once("close", stopOrderPolling);
 
   app.get("/api/security/status", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     try {
       const auth = getRequestSession(req);
       const identity = visitorTracking(req, auth?.session.role);
       const securityIdentity = { ip: identity.ipAddress, userId: auth?.session.userId, email: auth?.session.email, role: auth?.session.role };
-      const automaticBlock = await applyAutomaticAttemptProtection(securityIdentity);
-      if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, securityIdentity);
       const block = await findBlock(securityIdentity);
       if (!block) return res.json({ blocked: false });
-      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.now()) / 1000))));
       const config = await getSecurityConfig();
       return res.json({ blocked: true, supportTelegram: config.supportTelegram });
     } catch {
@@ -1488,8 +1499,7 @@ export async function registerRoutes(
     try {
       const block = await findBlock({ ip: visitor.ipAddress, userId: session?.userId, email: session?.email, role: session?.role });
       if (!block) return next();
-      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((Date.parse(block.expiresAt) - Date.now()) / 1000))));
-      return res.status(403).json({ blocked: true, expiresAt: block.expiresAt, reason: block.reason });
+      return res.status(403).json({ error: "Please try again later." });
     } catch {
       return res.status(503).json({ error: "Access verification is temporarily unavailable" });
     }
@@ -1593,7 +1603,7 @@ export async function registerRoutes(
 
       // Resolve the account before applying a network block so an administrator
       // can still sign in and remove an accidental IP restriction.
-      if (user.role !== "admin" && await findBlock({ ip: visitorTracking(req).ipAddress, email: user.email.trim().toLowerCase(), role: user.role })) {
+      if (user.role !== "admin" && await findBlock({ ip: visitorTracking(req).ipAddress, userId: user.id, email: user.email.trim().toLowerCase(), role: user.role })) {
         return res.status(403).json({ error: "Access is temporarily restricted" });
       }
 
@@ -3597,7 +3607,7 @@ export async function registerRoutes(
     res.json({ minimums });
   });
 
-  app.post("/api/credit/topups", requireSameOriginBrowserMutation, paymentLimiter, creditTopupLimiter, async (req, res) => {
+  app.post("/api/credit/topups", requireSameOriginBrowserMutation, paymentLimiter, async (req, res) => {
     const auth = getRequestSession(req);
     if (!auth) return res.status(401).json({ error: "Not authenticated" });
     try {
@@ -3617,17 +3627,23 @@ export async function registerRoutes(
       // Keep the shop's $1 floor above, but let payment creation enforce the
       // merchant's actual provider minimum. Same-coin estimates may describe
       // a different payout pair than this merchant uses.
-      const creation = await creditStorage.createTopup({
+      const visitor = visitorTracking(req, user.role);
+      const identity = { ip: visitor.ipAddress, userId: user.id, email: user.email, role: user.role };
+      const attempt = await createCheckoutAttempt(identity, tx => creditStorage.createTopup({
+        ...visitor,
         userId: user.id,
         userEmail: user.email,
         amountCents: input.amountCents,
         payCurrency: input.payCurrency.toLowerCase(),
         idempotencyKey,
-      });
+      }, tx), result => result.replayed);
+      if (!attempt) return res.status(403).json({ error: "Please try again later." });
+      void notifyTelegramSecurityBlock(attempt.alerts, identity);
+      const creation = attempt.value;
       const topup = creation.topup;
       if (creation.replayed) {
         return res.json({
-          topup,
+          topup: customerTopup(topup),
           payment: topup.paymentId ? {
             payment_id: topup.paymentId,
             payment_status: topup.gatewayStatus || topup.status,
@@ -3658,11 +3674,12 @@ export async function registerRoutes(
           gatewayStatus: payment.payment_status,
         });
         if (!attached) throw new Error("Top-up payment could not be attached");
+        await releaseConfirmedTopup(attached);
         void processCreditTelegramNotifications().catch(error =>
           console.error("Credit Telegram notification processing failed:", error),
         );
         return res.status(201).json({
-          topup: attached,
+          topup: customerTopup(attached),
           payment: { ...payment, price_amount: input.amountCents / 100 },
         });
       } catch (error: any) {
@@ -3697,7 +3714,7 @@ export async function registerRoutes(
       if (topup.status === "pending" && topup.paymentId && nowPaymentsService.isConfigured()) {
         try {
           const payment = await nowPaymentsService.getPaymentStatus(topup.paymentId);
-          const result = await creditStorage.applyTopupGatewayStatus(topup.id, {
+          const result = await reconcileTopup(topup.id, {
             paymentId: payment.payment_id.toString(),
             status: payment.payment_status,
             priceAmount: payment.price_amount,
@@ -3718,7 +3735,7 @@ export async function registerRoutes(
           console.error(`Top-up status refresh failed for ${topup.id}:`, error);
         }
       }
-      res.json(topup);
+      res.json(customerTopup(topup));
     } catch (error) {
       console.error("Error fetching credit top-up:", error);
       res.status(500).json({ error: "Failed to fetch credit top-up" });
@@ -3825,7 +3842,6 @@ export async function registerRoutes(
 
   // Create payment
   app.post("/api/payments/create", requireSameOriginBrowserMutation, paymentLimiter, async (req, res) => {
-    let releaseCheckoutLock: (() => void) | undefined;
     try {
       const request = z.object({
         currency: z.string().min(1).max(20),
@@ -3851,9 +3867,6 @@ export async function registerRoutes(
       const auth = getRequestSession(req);
       const requestVisitor = visitorTracking(req, auth?.session.role);
       const attemptIdentity = { ip: requestVisitor.ipAddress, userId: auth?.session.userId, email: auth?.session.email || email, role: auth?.session.role };
-      releaseCheckoutLock = await acquireCheckoutAttemptLock(attemptIdentity);
-      const createdBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
-      if (createdBlock) void notifyTelegramSecurityBlock(createdBlock, attemptIdentity);
       if (await findBlock(attemptIdentity)) return res.status(403).json({ error: "Ordering is temporarily unavailable for this network or account" });
 
       const requestedItems = checkoutItemsSchema.parse(
@@ -3866,7 +3879,7 @@ export async function registerRoutes(
         quantitiesByProduct.set(item.productId, (quantitiesByProduct.get(item.productId) || 0) + item.quantity);
       });
 
-      const checkoutLines = [];
+      const checkoutLines: { product: Product; quantity: number; displayName: string }[] = [];
       for (const [requestedProductId, requestedQuantity] of quantitiesByProduct) {
         if (requestedQuantity > 100) {
           return res.status(400).json({ error: "Maximum quantity per product is 100" });
@@ -3992,8 +4005,7 @@ export async function registerRoutes(
       const checkoutEmail = auth ? auth.session.email : email;
       const signingKey = await getApplicationSigningKey("payment-access");
 
-      const visitor = visitorTracking(req, auth?.session.role);
-      await storage.createOrderWithItems({
+      const attempt = await createCheckoutAttempt(attemptIdentity, tx => storage.createOrderWithItems({
         orderId,
         userId: auth?.session.userId,
         productId: checkoutLines[0].product.id,
@@ -4002,7 +4014,7 @@ export async function registerRoutes(
         totalAmount: authoritativeAmount,
         status: "creating",
         email: checkoutEmail,
-        ...visitor,
+        ...requestVisitor,
         createdAt: new Date().toISOString(),
         paymentMethod: "crypto",
       }, checkoutLines.map(line => ({
@@ -4016,7 +4028,9 @@ export async function registerRoutes(
           ? (line.product.fulfillmentProvider === "vietcod" ? newVietcodIdempotencyKey(`${orderId}-${line.product.id}`) : newProviderIdempotencyKey())
           : null,
         providerPackageCode: isManagedProviderProduct(line.product) ? line.product.providerPackageCode : null,
-      })));
+      })), tx));
+      if (!attempt) return res.status(403).json({ error: "Please try again later." });
+      void notifyTelegramSecurityBlock(attempt.alerts, attemptIdentity);
 
       // Construct IPN callback URL using REPLIT_DOMAINS
       const domain = process.env.REPLIT_DOMAINS || process.env.REPLIT_DEV_DOMAIN;
@@ -4035,8 +4049,6 @@ export async function registerRoutes(
       } catch (error) {
         const failedOrder = await storage.updateOrderByOrderId(orderId, { status: "failed" });
         if (failedOrder) notifyTelegramOrder(failedOrder, true);
-        const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
-        if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
         throw error;
       }
 
@@ -4047,8 +4059,6 @@ export async function registerRoutes(
         payAmount: payment.pay_amount,
       });
       if (!newOrder) throw new Error("Order could not be finalized");
-      const automaticBlock = await applyAutomaticAttemptProtection(attemptIdentity, true);
-      if (automaticBlock) void notifyTelegramSecurityBlock(automaticBlock, attemptIdentity);
 
       // Broadcast order creation to admin subscribers
       broadcastOrderUpdate("order_created", newOrder);
@@ -4065,8 +4075,6 @@ export async function registerRoutes(
       }
       console.error("Error creating payment:", error);
       res.status(500).json({ error: error.message || "Failed to create payment" });
-    } finally {
-      releaseCheckoutLock?.();
     }
   });
 
@@ -4110,7 +4118,7 @@ export async function registerRoutes(
       if (order_id) {
         if (typeof order_id === "string" && order_id.startsWith("CREDIT-")) {
           const topupId = order_id.slice("CREDIT-".length);
-          const result = await creditStorage.applyTopupGatewayStatus(topupId, {
+          const result = await reconcileTopup(topupId, {
             paymentId: payment_id?.toString() || "",
             status: payment_status,
             priceAmount: typeof req.body.price_amount === "number" ? req.body.price_amount : undefined,

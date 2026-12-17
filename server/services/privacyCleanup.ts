@@ -12,6 +12,14 @@ export async function initializeVisitorTracking(): Promise<void> {
     await tx.execute(sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at text`);
     await tx.execute(sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS ip_address text`);
     await tx.execute(sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS country text`);
+    await tx.execute(sql`ALTER TABLE credit_topups ADD COLUMN IF NOT EXISTS ip_address text`);
+    await tx.execute(sql`ALTER TABLE credit_topups ADD COLUMN IF NOT EXISTS country text`);
+    await tx.execute(sql`
+      UPDATE credit_topups SET ip_address = NULL, country = NULL
+      WHERE (ip_address IS NOT NULL OR country IS NOT NULL)
+        AND EXISTS (SELECT 1 FROM users WHERE users.role = 'admin'
+          AND (users.id = credit_topups.user_id OR lower(users.email) = lower(credit_topups.user_email)))
+    `);
     await tx.execute(sql`
       UPDATE orders SET ip_address = NULL, country = NULL
       WHERE (ip_address IS NOT NULL OR country IS NOT NULL)

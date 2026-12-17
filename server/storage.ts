@@ -24,7 +24,7 @@ import {
   passwordResetTokens,
   reviews,
 } from "@shared/schema";
-import { db } from "./db";
+import { db, type CheckoutTransaction } from "./db";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 
@@ -60,7 +60,7 @@ export interface IStorage {
   getOrderByOrderId(orderId: string): Promise<Order | undefined>;
   getOrderByPaymentId(paymentId: string): Promise<Order | undefined>;
   createOrder(order: InsertOrder): Promise<Order>;
-  createOrderWithItems(order: InsertOrder, items: InsertOrderItem[]): Promise<Order>;
+  createOrderWithItems(order: InsertOrder, items: InsertOrderItem[], transaction?: CheckoutTransaction): Promise<Order>;
   attachPaymentToOrder(orderId: string, payment: Partial<InsertOrder>): Promise<Order | undefined>;
   updateOrder(id: string, order: Partial<InsertOrder>): Promise<Order | undefined>;
   updateOrderByOrderId(orderId: string, order: Partial<InsertOrder>): Promise<Order | undefined>;
@@ -205,14 +205,15 @@ export class DatabaseStorage implements IStorage {
     return order;
   }
 
-  async createOrderWithItems(insertOrder: InsertOrder, items: InsertOrderItem[]): Promise<Order> {
-    return await db.transaction(async (tx) => {
+  async createOrderWithItems(insertOrder: InsertOrder, items: InsertOrderItem[], transaction?: CheckoutTransaction): Promise<Order> {
+    const create = async (tx: CheckoutTransaction) => {
       const [order] = await tx.insert(orders).values(insertOrder).returning();
       if (items.length > 0) {
         await tx.insert(orderItems).values(items);
       }
       return order;
-    });
+    };
+    return transaction ? create(transaction) : db.transaction(create);
   }
 
   async attachPaymentToOrder(orderId: string, payment: Partial<InsertOrder>): Promise<Order | undefined> {

@@ -19,7 +19,7 @@ const { getTableName } = await import("drizzle-orm");
 const { nowPaymentsService } = await import("./nowpayments");
 const { emailService } = await import("./email");
 const { hashPassword } = await import("./auth");
-const { accessGatewayLimiter, accessGatewayRateLimitKey, apiLimiter, apiRateLimitKey, authLimiter, creditTopupLimiter, globalLimiter, imageUploadLimiter, imageUploadRateLimitKey, isAccessGatewayRequest, isApiRateLimitExempt, isImageUploadRequest, sharedRateLimitSkipsImageUpload, paymentLimiter } = await import("./security");
+const { accessGatewayLimiter, accessGatewayRateLimitKey, apiLimiter, apiRateLimitKey, authLimiter, globalLimiter, imageUploadLimiter, imageUploadRateLimitKey, isAccessGatewayRequest, isApiRateLimitExempt, isImageUploadRequest, sharedRateLimitSkipsImageUpload, paymentLimiter } = await import("./security");
 const { sendOrderNotification } = await import("./services/telegramService");
 
 const people = new Map<string, User>();
@@ -103,6 +103,14 @@ async function rejectsSocket(path: string, token?: string) {
 
 before(async () => {
   passwordHash = await hashPassword(password);
+  // These route tests use in-memory orders and no database. Supply the same
+  // empty block list to the API middleware and the checkout transaction.
+  const securityDb = {
+    select: () => ({ from: () => ({ where: async () => [{ value: JSON.stringify({ enabled: false }) }] }) }),
+    execute: async () => ({ rows: [] }),
+  };
+  mock.method(db, "select", securityDb.select as any);
+  mock.method(db, "transaction", (async (run: Function) => run(securityDb)) as any);
   mock.method(pool, "query", () => { throw new Error("Security tests must not query a real database"); });
   mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     if (String(input).startsWith(baseUrl + "/")) return nativeFetch(input, init);
@@ -178,7 +186,7 @@ beforeEach(() => {
   for (const ws of sockets) ws.terminate(); sockets.clear();
   people.clear(); inventory.clear(); orderRows.clear(); itemRows.clear();
   gatewayCalls = 0; stockClaims = 0; statusOverride = {};
-  authLimiter.resetKey("127.0.0.1"); paymentLimiter.resetKey("127.0.0.1"); creditTopupLimiter.resetKey("user:customer");
+  authLimiter.resetKey("127.0.0.1"); paymentLimiter.resetKey("127.0.0.1");
   apiLimiter.resetKey("127.0.0.1"); globalLimiter.resetKey("127.0.0.1"); imageUploadLimiter.resetKey("admin:admin");
   for (const [id, email, role] of [["customer", "customer@example.test", "user"], ["admin", "admin@example.test", "admin"], ["other", "other@example.test", "user"]]) {
     people.set(id, { id, email, role, password: passwordHash, banned: 0, creditBalanceCents: 0, ipAddress: null, country: null, lastSeenAt: null, createdAt: new Date().toISOString() });

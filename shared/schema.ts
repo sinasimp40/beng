@@ -417,6 +417,8 @@ export const creditTransactions = pgTable("credit_transactions", {
 
 export const creditTopups = pgTable("credit_topups", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  ipAddress: text("ip_address"),
+  country: text("country"),
   idempotencyKey: text("idempotency_key").notNull().unique().default(sql`gen_random_uuid()::text`),
   operationFingerprint: text("operation_fingerprint").notNull().default(""),
   userId: varchar("user_id").notNull(),

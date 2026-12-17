@@ -12,3 +12,4 @@ if (!process.env.DATABASE_URL) {
 
 export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 export const db = drizzle(pool, { schema });
+export type CheckoutTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
