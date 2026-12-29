@@ -1,5 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { WorldMap } from "./world-map";
+
+interface FeatureStripSettings {
+  statusCardsEnabled?: boolean;
+}
 
 const chatTopics = [
   { greeting: "Hey! How can I help?", question: "Need help with order", reply: "Sure! Checking now..." },
@@ -16,6 +21,9 @@ const chatTopics = [
 type ChatMsg = { text: string; from: 'support' | 'user' };
 
 export function FeaturesStrip() {
+  const { data: settings } = useQuery<FeatureStripSettings>({
+    queryKey: ["/api/settings/shop"],
+  });
   const chatRef = useRef<HTMLDivElement>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const topicRef = useRef(0);
@@ -51,6 +59,8 @@ export function FeaturesStrip() {
       });
     }
   }, [messages]);
+
+  if (settings?.statusCardsEnabled === false) return null;
 
   return (
     <div className="relative py-1 sm:py-2" data-testid="features-strip">

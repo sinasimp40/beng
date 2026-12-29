@@ -3425,7 +3425,8 @@ export async function registerRoutes(
       const bannerUrl = await storage.getSetting("banner_url") || "";
       const announcementEnabled = (await storage.getSetting("announcement_enabled")) === "true";
       const announcementText = await storage.getSetting("announcement_text") || "";
-      res.json({ shopName, shopLogo, bannerUrl, announcementEnabled, announcementText });
+      const statusCardsEnabled = (await storage.getSetting("status_cards_enabled")) !== "false";
+      res.json({ shopName, shopLogo, bannerUrl, announcementEnabled, announcementText, statusCardsEnabled });
     } catch (error) {
       console.error("Error fetching shop settings:", error);
       res.status(500).json({ error: "Failed to fetch shop settings" });
@@ -3450,6 +3451,9 @@ export async function registerRoutes(
       }
       if (announcementText !== undefined) {
         await storage.setSetting("announcement_text", announcementText);
+      }
+      if (typeof req.body.statusCardsEnabled === "boolean") {
+        await storage.setSetting("status_cards_enabled", String(req.body.statusCardsEnabled));
       }
       
       // Broadcast shop settings update via WebSocket

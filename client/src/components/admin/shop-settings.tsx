@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
-import { Store, Upload, Save, Loader2, Image, Link, Megaphone } from "lucide-react";
+import { Store, Upload, Save, Loader2, Image, Link, Megaphone, Eye } from "lucide-react";
 
 interface ShopSettings {
   shopName: string;
@@ -16,6 +16,7 @@ interface ShopSettings {
   bannerUrl: string;
   announcementEnabled: boolean;
   announcementText: string;
+  statusCardsEnabled: boolean;
 }
 
 export function ShopSettings() {
@@ -28,6 +29,7 @@ export function ShopSettings() {
   const [bannerError, setBannerError] = useState(false);
   const [announcementEnabled, setAnnouncementEnabled] = useState(false);
   const [announcementText, setAnnouncementText] = useState("");
+  const [statusCardsEnabled, setStatusCardsEnabled] = useState(true);
 
   const { data: settings, isLoading } = useQuery<ShopSettings>({
     queryKey: ["/api/settings/shop"],
@@ -40,6 +42,7 @@ export function ShopSettings() {
       setBannerUrl(settings.bannerUrl || "");
       setAnnouncementEnabled(settings.announcementEnabled || false);
       setAnnouncementText(settings.announcementText || "");
+      setStatusCardsEnabled(settings.statusCardsEnabled ?? true);
       if (settings.shopLogo) {
         setLogoPreview(settings.shopLogo);
       }
@@ -99,7 +102,7 @@ export function ShopSettings() {
 
 
   const handleSave = () => {
-    saveMutation.mutate({ shopName, shopLogo, bannerUrl, announcementEnabled, announcementText });
+    saveMutation.mutate({ shopName, shopLogo, bannerUrl, announcementEnabled, announcementText, statusCardsEnabled });
   };
 
   if (isLoading) {
@@ -277,6 +280,28 @@ export function ShopSettings() {
                   </div>
                 </div>
               )}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="border-t border-border pt-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Eye className="w-5 h-5 text-primary" />
+            <Label className="text-base font-semibold">Homepage status cards</Label>
+          </div>
+          <Card className="bg-background/50 border-primary/10">
+            <CardContent className="pt-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <Label className="text-sm font-medium">Show status cards</Label>
+                  <p className="text-xs text-muted-foreground">Show or hide Instant Delivery, Daily Checked, Worldwide Store, and 24/7 Support together on the homepage. Changes apply live.</p>
+                </div>
+                <Switch
+                  checked={statusCardsEnabled}
+                  onCheckedChange={setStatusCardsEnabled}
+                  data-testid="switch-status-cards-enabled"
+                />
+              </div>
             </CardContent>
           </Card>
         </div>
