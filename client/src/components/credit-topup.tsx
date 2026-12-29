@@ -24,7 +24,7 @@ const usdtNetworks: Array<{ id: Extract<PaymentCurrency, "usdtbsc" | "usdterc20"
 ];
 
 export function CreditTopup() {
-  const { token } = useAuth();
+  const { token, user, refreshUser } = useAuth();
   const { toast } = useToast();
   const [amount, setAmount] = useState("25");
   const [currency, setCurrency] = useState<CurrencyChoice>("btc");
@@ -62,6 +62,11 @@ export function CreditTopup() {
   const selectedCurrencyAvailable = currency === "usdt"
     ? eligibleUsdtNetworks.includes(usdtNetwork as typeof usdtNetworks[number]["id"])
     : eligibleCryptoIds.includes(currency as PaymentCurrency);
+
+  // Purchases can happen while the dashboard's credit updates are disconnected.
+  useEffect(() => {
+    void refreshUser();
+  }, [refreshUser, terminal]);
 
   const { data: activity = [] } = useQuery<any[]>({
     queryKey: ["/api/credit/activity"],
@@ -127,6 +132,22 @@ export function CreditTopup() {
   const label = status === "finished" || status === "completed" ? "Credit added" : status === "refunded" ? "Payment refunded" : status === "failed" ? "Payment failed" : status === "expired" ? "Payment expired" : status === "partially_paid" ? "Partially paid" : status === "confirming" ? "Confirming payment" : "Waiting for payment";
 
   return <div className="grid gap-6 lg:grid-cols-[1.15fr_.85fr]">
+    <Card className="col-span-full border-primary/20">
+      <CardContent className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-4 sm:px-6">
+        <div className="flex items-center gap-3">
+          <span className="rounded-lg bg-primary/10 p-2 text-primary">
+            <WalletCards className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 className="font-semibold" id="credit-balance-label">Current balance</h2>
+            <p className="text-sm text-muted-foreground">Available to spend</p>
+          </div>
+        </div>
+        <output aria-labelledby="credit-balance-label" className="text-2xl font-bold tabular-nums tracking-tight sm:text-3xl" data-testid="current-credit-balance">
+          {user && Number.isSafeInteger(user.creditBalanceCents) ? money(user.creditBalanceCents) : "Unavailable"}
+        </output>
+      </CardContent>
+    </Card>
     <Card className="border-primary/20 overflow-hidden">
       <CardHeader className="border-b border-border/60 bg-primary/[0.04]">
         <CardTitle className="flex items-center gap-2"><WalletCards className="h-5 w-5 text-primary" /> Add account credit</CardTitle>
