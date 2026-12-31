@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import QRCode from "react-qr-code";
+import { paymentDialogClass, PaymentSuccessHeader } from "./payment-receipt";
+import { Search, Filter, ChevronRight, CheckCircle2 } from "lucide-react";
 import { ArrowDownLeft, Copy, Loader2, ShieldCheck, WalletCards } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -25,6 +28,13 @@ const labels: Record<string, string> = {
 };
 function statusOf(topup: TopupSummary) {
   return topup.status === "pending" ? topup.gatewayStatus || "pending" : topup.status;
+}
+function badgeColor(status: string) {
+  if (status === "completed") return "bg-green-500/20 text-green-400 border-green-500/30";
+  if (["failed", "expired", "refunded"].includes(status)) return "bg-red-500/20 text-red-400 border-red-500/30";
+  if (status === "partially_paid") return "bg-orange-500/20 text-orange-400 border-orange-500/30";
+  if (["creating", "waiting", "pending"].includes(status)) return "bg-yellow-500/20 text-yellow-400 border-yellow-500/30";
+  return "bg-blue-500/20 text-blue-400 border-blue-500/30";
 }
 type CurrencyChoice = PaymentCurrency | "usdt";
 const money = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -59,6 +69,11 @@ export function CreditTopup() {
       return !state || state === "pending" || state === "creating" ? 5000 : false;
     },
   });
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const items = history.data ?? [];
+  const filtered = items.filter(item => (filter === "all" || statusOf(item) === filter) &&
+    ("CREDIT-" + item.id + " " + item.payCurrency + " " + money(item.amountCents)).toLowerCase().includes(search.trim().toLowerCase()));
   const topup = detail.data;
   const status = topup ? statusOf(topup) : "";
   const terminal = !!topup && ["completed", "expired", "failed", "refunded"].includes(topup.status);
@@ -200,36 +215,53 @@ export function CreditTopup() {
       </CardContent>
     </Card>
     <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> Credit activity</CardTitle></CardHeader><CardContent className="space-y-2">{activity.length === 0 ? <p className="text-sm text-muted-foreground py-6 text-center">No credit activity yet.</p> : activity.slice(0, 6).map((tx: any) => <div key={tx.id} className="flex items-center justify-between border-b border-border/60 py-3 last:border-0"><div><p className="text-sm font-medium">{String(tx.type).replaceAll("_", " ")}</p><p className="text-xs text-muted-foreground">{new Date(tx.createdAt).toLocaleString()}</p></div><div className="text-right"><p className={tx.amountCents >= 0 ? "text-green-500 font-semibold" : "text-foreground font-semibold"}>{tx.amountCents >= 0 ? "+" : ""}{money(tx.amountCents)}</p><p className="text-xs text-muted-foreground">Balance {money(tx.balanceAfterCents)}</p></div></div>)}</CardContent></Card>
-    <Card className="col-span-full">
-      <CardHeader><CardTitle>Top-up history</CardTitle></CardHeader>
-      <CardContent>
+    <Card className="col-span-full border-primary/20">
+      <CardHeader className="flex flex-col gap-4 pb-4">
+        <div className="flex items-center gap-2"><WalletCards className="w-5 h-5 text-primary" /><CardTitle>Top-up History</CardTitle><Badge variant="outline" className="ml-auto">{filtered.length} of {items.length}</Badge></div>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" /><Input aria-label="Search top-ups" placeholder="Search by top-up ID, amount or currency..." className="pl-9" value={search} onChange={event => setSearch(event.target.value)} /></div>
+          <Select value={filter} onValueChange={setFilter}><SelectTrigger aria-label="Filter top-up status" className="w-full sm:w-[180px]"><Filter className="w-4 h-4 mr-2" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All Status</SelectItem>{Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
         {history.isLoading && <p>Loading top-ups…</p>}
         {history.isError && <Button variant="outline" onClick={() => history.refetch()}>Retry loading top-ups</Button>}
-        {history.data?.length === 0 && <p className="text-sm text-muted-foreground">No top-ups yet.</p>}
-        <ul className="max-h-96 overflow-y-auto divide-y divide-border">
-          {history.data?.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-            <div><p className="font-semibold">{money(item.amountCents)} · {item.payCurrency.toUpperCase()}</p>
-              <p className="text-xs text-muted-foreground">{new Date(item.createdAt).toLocaleString()} · {labels[statusOf(item)] || "Processing payment"}</p></div>
-            <Button variant="outline" size="sm" onClick={() => setSelectedId(item.id)}>View payment</Button>
-          </li>)}
-        </ul>
+        {history.data && !filtered.length && <p className="text-center py-8 text-muted-foreground">{items.length ? "No matching top-ups" : "No top-ups yet"}</p>}
+        {filtered.map(item => <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className="group w-full text-left p-4 rounded-md bg-muted/50 border border-border hover:border-primary/30 hover:bg-muted/80 transition-colors">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3"><span className="shrink-0 w-10 h-10 rounded-md bg-primary/10 flex items-center justify-center"><WalletCards className="w-5 h-5 text-primary" /></span>
+              <div className="min-w-0"><p className="font-medium">Account credit top-up · {item.payCurrency.toUpperCase()}</p><p className="text-sm text-muted-foreground break-all">CREDIT-{item.id}</p><p className="text-sm text-muted-foreground">{new Date(item.createdAt).toLocaleDateString()} at {new Date(item.createdAt).toLocaleTimeString()}</p></div>
+            </div>
+            <div className="flex items-center gap-3"><div className="flex flex-col sm:items-end gap-2"><Badge className={badgeColor(statusOf(item))}>{labels[statusOf(item)] || "Processing payment"}</Badge><span className="font-semibold text-primary">{money(item.amountCents)}</span></div><ChevronRight className="hidden sm:block w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" /></div>
+          </div>
+        </button>)}
       </CardContent>
     </Card>
     <Dialog open={!!selectedId} onOpenChange={open => { if (!open) setSelectedId(null); }}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Top-up payment</DialogTitle><DialogDescription>{topup ? money(topup.amountCents) + " · " + topup.payCurrency.toUpperCase() : "Payment details"}</DialogDescription></DialogHeader>
-        {detail.isLoading && <p>Loading payment…</p>}
-        {detail.isError ? <Button variant="outline" onClick={() => detail.refetch()}>Retry loading payment</Button> : topup && <>
-          <Badge variant="outline" className="w-fit">{labels[status] || "Processing payment"}</Badge>
-          {status === "completed" && <p>Your account credit is ready.</p>}
-          {status === "partially_paid" && <p>A partial payment was received. The invoice amount is the original total.</p>}
-          {topup.payAmount != null && <div><p className="text-sm text-muted-foreground">Invoice amount</p>
-            <div className="flex items-center justify-between gap-2"><span>{topup.payAmount} {topup.payCurrency.toUpperCase()}</span>
-              {status === "waiting" && <Button size="icon" variant="ghost" aria-label="Copy invoice amount" onClick={() => copy(String(topup.payAmount))}><Copy className="h-4 w-4" /></Button>}</div></div>}
-          {topup.payAddress && ["pending", "waiting", "partially_paid"].includes(status) && <div><p className="text-sm text-muted-foreground">Payment address</p>
-            <div className="flex items-center gap-2"><code className="flex-1 break-all">{topup.payAddress}</code>
-              <Button size="icon" variant="ghost" aria-label="Copy payment address" onClick={() => copy(topup.payAddress!)}><Copy className="h-4 w-4" /></Button></div></div>}
-        </>}
+      <DialogContent className={paymentDialogClass}>
+        <DialogTitle className="sr-only">Account credit top-up</DialogTitle><DialogDescription className="sr-only">Payment details for the selected top-up</DialogDescription>
+        {detail.isLoading && <p className="p-8 text-center">Loading payment…</p>}
+        {detail.isError ? <div className="p-8"><Button variant="outline" onClick={() => detail.refetch()}>Retry loading payment</Button></div> : topup && <div className={status === "completed" ? "p-6 sm:p-8 space-y-6 text-center" : "p-5 sm:p-6 space-y-5"}>
+          {status === "completed" ? <PaymentSuccessHeader description="Your account credit has been added" /> : <div className="flex items-center gap-3 pr-6">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-primary/30 bg-primary/10"><WalletCards className="w-5 h-5 text-primary" /></span>
+            <div className="min-w-0"><h3 className="text-lg font-semibold">{status === "waiting" || status === "pending" ? "Send " + (PAYMENT_CURRENCIES.find(c => c.id === topup.payCurrency)?.name ?? topup.payCurrency.toUpperCase()) : labels[status] || "Processing payment"}</h3><p className="font-mono text-xs text-muted-foreground break-all">CREDIT-{topup.id}</p></div>
+          </div>}
+          {status === "completed" ? <dl className="space-y-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50 p-5 text-left text-sm">
+            <div className="flex justify-between gap-3 border-b pb-3"><dt className="shrink-0 text-gray-500">Top-up ID</dt><dd className="font-mono text-primary text-xs break-all text-right">CREDIT-{topup.id}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-gray-500">Payment network</dt><dd>{topup.payCurrency.toUpperCase()}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-gray-500">Credit added</dt><dd className="text-primary font-semibold">{money(topup.amountCents)}</dd></div>
+          </dl> : <>
+            <div className="flex flex-col sm:flex-row items-center gap-5">
+              {topup.payAddress && ["pending", "waiting", "partially_paid"].includes(status) && <div className="text-center"><div className="rounded-xl bg-white p-3 shadow-md"><QRCode size={130} level="M" value={topup.payAddress} /></div><p className="mt-2 text-[10px] text-muted-foreground">Scan wallet address</p></div>}
+              <div className="min-w-0 flex-1 space-y-3"><p className="text-xs uppercase tracking-wider text-gray-500">Invoice amount</p><div className="flex items-center gap-2 flex-wrap">
+                {topup.payAmount != null && <><strong className="text-2xl tracking-tight">{topup.payAmount}</strong><span className="font-medium text-primary">{topup.payCurrency.toUpperCase()}</span>{["pending", "waiting"].includes(status) && <Button size="icon" variant="ghost" aria-label="Copy amount" onClick={() => copy(String(topup.payAmount))}><Copy className="w-4 h-4" /></Button>}</>}
+                </div><p className="text-sm text-muted-foreground">{money(topup.amountCents)} USD</p><Badge className={badgeColor(status)}>{labels[status] || "Processing payment"}</Badge></div>
+            </div>
+            {status === "partially_paid" && <p className="rounded-lg border border-orange-500/30 bg-orange-500/10 p-3 text-sm">Partial payment received. The invoice shows the original total.</p>}
+            {topup.payAddress && ["pending", "waiting", "partially_paid"].includes(status) && <div><div className="flex items-center justify-between"><span className="text-xs uppercase tracking-wider text-gray-500">Wallet address</span><Button size="sm" variant="ghost" className="gap-1 text-primary" onClick={() => copy(topup.payAddress!)}><Copy className="w-3 h-3" />Copy</Button></div><code className="block rounded-lg border bg-muted/50 p-3 text-xs break-all">{topup.payAddress}</code></div>}
+          </>}
+          <Button className="w-full h-11 font-semibold" onClick={() => setSelectedId(null)}><CheckCircle2 className="mr-2 w-4 h-4" />Done</Button>
+        </div>}
       </DialogContent>
     </Dialog>
   </div>;

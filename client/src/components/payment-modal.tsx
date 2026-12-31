@@ -25,7 +25,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Zap,
-  PartyPopper,
+
   Wallet,
   Shield,
   Send,
@@ -35,6 +35,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, getAuthHeaders } from "@/lib/queryClient";
 import { useCryptoMinimums } from "@/hooks/use-crypto-minimums";
 import QRCode from "react-qr-code";
+import { PaymentSuccessHeader, paymentDialogClass } from "./payment-receipt";
 import { eligibleCurrencies, minimumRejectionKey } from "@/components/crypto-availability";
 
 import { deliveredStock, watchOrderDelivery, type DeliveryOrder } from "./order-delivery";
@@ -605,7 +606,7 @@ export function PaymentModal({
   return (
     <>
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="w-[95vw] max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-black border border-gray-200 dark:border-primary/20 p-0 shadow-lg shadow-primary/10">
+      <DialogContent className={paymentDialogClass}>
         {step === "form" && (
           <>
             <div className="relative overflow-hidden p-5 sm:p-6 border-b border-gray-100 dark:border-white/[0.06]">
@@ -956,20 +957,7 @@ export function PaymentModal({
 
         {step === "success" && (
           <div className="p-8 text-center space-y-6">
-            <div className="flex flex-col items-center">
-              <div className="relative">
-                <div className="absolute inset-0 rounded-full bg-green-500/20 blur-xl animate-pulse" />
-                <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-green-500/30 to-green-500/10 border border-green-500/30 flex items-center justify-center">
-                  <PartyPopper className="w-10 h-10 text-green-400" />
-                </div>
-              </div>
-              <h3 className="text-2xl font-bold text-gray-900 dark:text-white mt-6">
-                Payment Successful
-              </h3>
-              <p className="text-gray-400 mt-2">
-                Your order has been confirmed
-              </p>
-            </div>
+            <PaymentSuccessHeader description="Your order has been confirmed" />
 
             <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50 p-5 text-left space-y-3">
               <div className="flex justify-between text-sm">
