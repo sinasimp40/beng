@@ -3,6 +3,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { AdminPagination as HistoryPagination } from "@/components/admin/admin-pagination";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Header } from "@/components/header";
@@ -170,6 +171,11 @@ export default function Dashboard() {
       return matchesSearch && matchesStatus;
     });
   }, [orders, searchQuery, statusFilter]);
+
+  const [requestedPage, setPage] = useState(1);
+  const pageSize = 10;
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(filteredOrders.length / pageSize)));
+  const visibleItems = filteredOrders.slice((page - 1) * pageSize, page * pageSize);
 
   const [checkingStock, setCheckingStock] = useState<string | null>(null);
 
@@ -351,12 +357,12 @@ export default function Dashboard() {
                   <Input
                     placeholder="Search by product or order ID..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                     className="pl-9"
                     data-testid="input-search-orders"
                   />
                 </div>
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <Select value={statusFilter} onValueChange={value => { setStatusFilter(value); setPage(1); }}>
                   <SelectTrigger className="w-full sm:w-[180px]" data-testid="select-status-filter">
                     <Filter className="w-4 h-4 mr-2" />
                     <SelectValue placeholder="Filter status" />
@@ -386,7 +392,7 @@ export default function Dashboard() {
                 </div>
               ) : filteredOrders.length > 0 ? (
                 <div className="space-y-4">
-                  {filteredOrders.map((order) => (
+                  {visibleItems.map((order) => (
                     <div
                       key={order.id}
                       className="p-4 rounded-md bg-muted/50 border border-border hover:border-primary/30 hover:bg-muted/80 transition-colors cursor-pointer group"
@@ -475,7 +481,7 @@ export default function Dashboard() {
                   <Button
                     variant="outline"
                     className="mt-4"
-                    onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}
+                    onClick={() => { setSearchQuery(""); setStatusFilter("all"); setPage(1); }}
                     data-testid="button-clear-filters"
                   >
                     Clear Filters
@@ -495,6 +501,7 @@ export default function Dashboard() {
                   </Button>
                 </div>
               )}
+              <HistoryPagination page={page} pageSize={pageSize} total={filteredOrders.length} onPageChange={setPage} label="purchases" />
             </CardContent>
           </Card>
         </div>

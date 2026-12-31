@@ -6,6 +6,7 @@ import { Search, Filter, ChevronRight, CheckCircle2 } from "lucide-react";
 import { ArrowDownLeft, Copy, Loader2, ShieldCheck, WalletCards } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { AdminPagination as HistoryPagination } from "@/components/admin/admin-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -74,6 +75,11 @@ export function CreditTopup() {
   const items = history.data ?? [];
   const filtered = items.filter(item => (filter === "all" || statusOf(item) === filter) &&
     ("CREDIT-" + item.id + " " + item.payCurrency + " " + money(item.amountCents)).toLowerCase().includes(search.trim().toLowerCase()));
+  const [requestedPage, setPage] = useState(1);
+  const pageSize = 10;
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(filtered.length / pageSize)));
+  const visibleItems = filtered.slice((page - 1) * pageSize, page * pageSize);
+
   const topup = detail.data;
   const status = topup ? statusOf(topup) : "";
   const terminal = !!topup && ["completed", "expired", "failed", "refunded"].includes(topup.status);
@@ -219,15 +225,15 @@ export function CreditTopup() {
       <CardHeader className="flex flex-col gap-4 pb-4">
         <div className="flex items-center gap-2"><WalletCards className="w-5 h-5 text-primary" /><CardTitle>Top-up History</CardTitle><Badge variant="outline" className="ml-auto">{filtered.length} of {items.length}</Badge></div>
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" /><Input aria-label="Search top-ups" placeholder="Search by top-up ID, amount or currency..." className="pl-9" value={search} onChange={event => setSearch(event.target.value)} /></div>
-          <Select value={filter} onValueChange={setFilter}><SelectTrigger aria-label="Filter top-up status" className="w-full sm:w-[180px]"><Filter className="w-4 h-4 mr-2" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All Status</SelectItem>{Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select>
+          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" /><Input aria-label="Search top-ups" placeholder="Search by top-up ID, amount or currency..." className="pl-9" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></div>
+          <Select value={filter} onValueChange={value => { setFilter(value); setPage(1); }}><SelectTrigger aria-label="Filter top-up status" className="w-full sm:w-[180px]"><Filter className="w-4 h-4 mr-2" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All Status</SelectItem>{Object.entries(labels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {history.isLoading && <p>Loading top-ups…</p>}
         {history.isError && <Button variant="outline" onClick={() => history.refetch()}>Retry loading top-ups</Button>}
         {history.data && !filtered.length && <p className="text-center py-8 text-muted-foreground">{items.length ? "No matching top-ups" : "No top-ups yet"}</p>}
-        {filtered.map(item => <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className="group w-full text-left p-4 rounded-md bg-muted/50 border border-border hover:border-primary/30 hover:bg-muted/80 transition-colors">
+        {visibleItems.map(item => <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className="group w-full text-left p-4 rounded-md bg-muted/50 border border-border hover:border-primary/30 hover:bg-muted/80 transition-colors">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3"><span className="shrink-0 w-10 h-10 rounded-md bg-primary/10 flex items-center justify-center"><WalletCards className="w-5 h-5 text-primary" /></span>
               <div className="min-w-0"><p className="font-medium">Account credit top-up · {item.payCurrency.toUpperCase()}</p><p className="text-sm text-muted-foreground break-all">CREDIT-{item.id}</p><p className="text-sm text-muted-foreground">{new Date(item.createdAt).toLocaleDateString()} at {new Date(item.createdAt).toLocaleTimeString()}</p></div>
@@ -235,6 +241,7 @@ export function CreditTopup() {
             <div className="flex items-center gap-3"><div className="flex flex-col sm:items-end gap-2"><Badge className={badgeColor(statusOf(item))}>{labels[statusOf(item)] || "Processing payment"}</Badge><span className="font-semibold text-primary">{money(item.amountCents)}</span></div><ChevronRight className="hidden sm:block w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" /></div>
           </div>
         </button>)}
+        <HistoryPagination page={page} pageSize={pageSize} total={filtered.length} onPageChange={setPage} label="top-ups" />
       </CardContent>
     </Card>
     <Dialog open={!!selectedId} onOpenChange={open => { if (!open) setSelectedId(null); }}>
