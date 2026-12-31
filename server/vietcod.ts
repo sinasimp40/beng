@@ -374,6 +374,18 @@ export async function purchaseVietcodPackage(params: { externalOrderId: string; 
 }
 export async function getVietcodOrder(orderNo: string): Promise<VietcodOrderResult> { return normalizeVietcodOrder(await request("/orders/" + encodeURIComponent(orderNo))); }
 export async function getVietcodOrderUsage(orderNo: string): Promise<Record<string, unknown>> { return await request("/orders/" + encodeURIComponent(orderNo) + "/usage"); }
+function keyFromDeliveryText(source: Record<string, unknown>, tabs: unknown[]): string | undefined {
+  const texts = [source.delivery, source.delivery_info, source.delivery_text, source.delivery_content,
+    source.deliveryInfo, source.deliveryText, ...tabs.map(tab => record(tab).content)];
+  const keys = new Set<string>();
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    for (const match of text.matchAll(/^[ \t]*api_key[ \t]*=[ \t]*(["'])((?:pmv_|sk-)[A-Za-z0-9_-]{12,})\1[ \t]*\r?$/gim)) {
+      keys.add(match[2]);
+    }
+  }
+  return keys.size === 1 ? [...keys][0] : undefined;
+}
 export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrderResult {
   const root = unwrap(body);
   const result = record(root.result);
@@ -389,7 +401,8 @@ export function normalizeVietcodOrder(body: Record<string, unknown>): VietcodOrd
   };
   const tabs = Array.isArray(source.delivery_tabs) ? source.delivery_tabs : Array.isArray(source.deliveryTabs) ? source.deliveryTabs : [];
   const apiKey = stringFrom(credentials, ["api_key", "apiKey", "key"])
-    || stringFrom(source, ["api_key", "apiKey"]);
+    || stringFrom(source, ["api_key", "apiKey"])
+    || keyFromDeliveryText(source, tabs);
   const productId = stringFrom(source, ["product_id", "productId"]);
   const packageId = stringFrom(source, ["package_id", "packageId"]);
   const productName = stringFrom(source, ["product_name_en", "productName", "product_name"]);
