@@ -103,6 +103,14 @@ function fingerprint(value: unknown): string {
 }
 
 export class CreditStorage {
+  async getUserTopups(userId: string) {
+    return db.select({
+      id: creditTopups.id, amountCents: creditTopups.amountCents, payCurrency: creditTopups.payCurrency,
+      status: creditTopups.status, gatewayStatus: creditTopups.gatewayStatus, createdAt: creditTopups.createdAt,
+    }).from(creditTopups).where(eq(creditTopups.userId, userId))
+      .orderBy(desc(creditTopups.createdAt), desc(creditTopups.id));
+  }
+
   async getUserActivity(userId: string): Promise<CreditTransaction[]> {
     return db.select().from(creditTransactions)
       .where(eq(creditTransactions.userId, userId))

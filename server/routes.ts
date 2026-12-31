@@ -3611,6 +3611,17 @@ export async function registerRoutes(
     res.json({ minimums });
   });
 
+  app.get("/api/credit/topups", async (req, res) => {
+    const auth = getRequestSession(req);
+    if (!auth) return res.status(401).json({ error: "Not authenticated" });
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      res.json(await creditStorage.getUserTopups(auth.session.userId));
+    } catch {
+      res.status(500).json({ error: "Could not load top-up history" });
+    }
+  });
+
   app.post("/api/credit/topups", requireSameOriginBrowserMutation, paymentLimiter, async (req, res) => {
     const auth = getRequestSession(req);
     if (!auth) return res.status(401).json({ error: "Not authenticated" });

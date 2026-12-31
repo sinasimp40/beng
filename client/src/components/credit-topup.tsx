@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, ArrowDownLeft, CheckCircle2, Clock3, Copy, Loader2, ShieldCheck, WalletCards, XCircle } from "lucide-react";
+import { ArrowDownLeft, Copy, Loader2, ShieldCheck, WalletCards } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,12 +10,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useCryptoMinimums } from "@/hooks/use-crypto-minimums";
 import { PAYMENT_CURRENCIES, type PaymentCurrency } from "@shared/payment-currencies";
 import { eligibleCurrencies, minimumRejectionKey } from "@/components/crypto-availability";
 
-type Topup = { id: string; status?: string; payment?: { payment_status?: string; pay_address?: string; pay_amount?: number; pay_currency?: string; price_amount?: number }; [key: string]: unknown };
+type TopupSummary = { id: string; amountCents: number; payCurrency: string; createdAt: string; status: string; gatewayStatus: string | null };
+type Topup = TopupSummary & { payAmount: number | null; payAddress: string | null };
+const labels: Record<string, string> = {
+  waiting: "Waiting for payment", pending: "Waiting for payment", creating: "Preparing payment",
+  confirming: "Confirming payment", confirmed: "Payment confirmed", sending: "Processing payment",
+  partially_paid: "Partially paid", finished: "Processing credit", completed: "Credit added",
+  expired: "Payment expired", failed: "Payment failed", refunded: "Payment refunded",
+};
+function statusOf(topup: TopupSummary) {
+  return topup.status === "pending" ? topup.gatewayStatus || "pending" : topup.status;
+}
 type CurrencyChoice = PaymentCurrency | "usdt";
 const money = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const usdtNetworks: Array<{ id: Extract<PaymentCurrency, "usdtbsc" | "usdterc20" | "usdttrc20">; label: string }> = [
@@ -29,14 +40,28 @@ export function CreditTopup() {
   const [amount, setAmount] = useState("25");
   const [currency, setCurrency] = useState<CurrencyChoice>("btc");
   const [usdtNetwork, setUsdtNetwork] = useState<PaymentCurrency | null>(null);
-  const [topup, setTopup] = useState<Topup | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [minimumRejected, setMinimumRejected] = useState<Set<string>>(() => new Set());
   const idempotencyKeyRef = useRef<string | null>(null);
   const requestFingerprintRef = useRef<string | null>(null);
-  const payment = topup?.payment;
-  const status = String(payment?.payment_status || topup?.status || "waiting");
-  const terminal = ["finished", "completed", "failed", "expired", "refunded"].includes(status);
+  const historyKey = ["/api/credit/topups", user?.id];
+  const history = useQuery<TopupSummary[]>({
+    queryKey: historyKey, enabled: !!user && !!token, staleTime: 0, refetchInterval: 15000,
+    queryFn: async () => (await apiRequest("GET", "/api/credit/topups")).json(),
+  });
+  const detail = useQuery<Topup>({
+    queryKey: ["/api/credit/topup-detail", user?.id, selectedId],
+    enabled: !!selectedId && !!user, staleTime: 0,
+    queryFn: async () => (await apiRequest("GET", "/api/credit/topups/" + encodeURIComponent(selectedId!))).json(),
+    refetchInterval: query => {
+      const state = query.state.data?.status;
+      return !state || state === "pending" || state === "creating" ? 5000 : false;
+    },
+  });
+  const topup = detail.data;
+  const status = topup ? statusOf(topup) : "";
+  const terminal = !!topup && ["completed", "expired", "failed", "refunded"].includes(topup.status);
   const dollars = Number(amount);
   const payCurrency = currency === "usdt" ? usdtNetwork : currency;
   const {
@@ -74,18 +99,6 @@ export function CreditTopup() {
     refetchInterval: 15000,
   });
 
-  useEffect(() => {
-    if (!topup?.id || terminal) return;
-    const timer = window.setInterval(async () => {
-      const res = await fetch(`/api/credit/topups/${topup.id}`, { headers: { Authorization: `Bearer ${token}` }, credentials: "include" });
-      if (res.ok) {
-        const next = await res.json();
-        setTopup(prev => ({ ...prev, ...next, payment: next.payment || { ...prev?.payment, ...next } }));
-      }
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [topup?.id, terminal, token]);
-
   const createTopup = async () => {
     if (minimumsLoading || minimumsError) {
       toast({ title: "Payment estimates are not ready", description: "Retry the minimum lookup before creating a top-up.", variant: "destructive" });
@@ -109,7 +122,11 @@ export function CreditTopup() {
       const idempotencyKey = idempotencyKeyRef.current!;
       const res = await apiRequest("POST", "/api/credit/topups", { amountCents: Math.round(dollars * 100), payCurrency }, { "X-Idempotency-Key": idempotencyKey });
       const data = await res.json();
-      setTopup({ ...data.topup, payment: data.payment });
+      queryClient.setQueryData(["/api/credit/topup-detail", user?.id, data.topup.id], data.topup);
+      setSelectedId(data.topup.id);
+      idempotencyKeyRef.current = null;
+      requestFingerprintRef.current = null;
+      void queryClient.invalidateQueries({ queryKey: historyKey });
     } catch (e) {
       const message = (e as Error).message;
       if (/minimum|minimal/i.test(message)) {
@@ -127,9 +144,7 @@ export function CreditTopup() {
     }
     finally { setSubmitting(false); }
   };
-  const reset = () => { idempotencyKeyRef.current = null; requestFingerprintRef.current = null; setTopup(null); };
   const copy = (value: string) => { navigator.clipboard.writeText(value); toast({ title: "Copied to clipboard" }); };
-  const label = status === "finished" || status === "completed" ? "Credit added" : status === "refunded" ? "Payment refunded" : status === "failed" ? "Payment failed" : status === "expired" ? "Payment expired" : status === "partially_paid" ? "Partially paid" : status === "confirming" ? "Confirming payment" : "Waiting for payment";
 
   return <div className="grid gap-6 lg:grid-cols-[1.15fr_.85fr]">
     <Card className="col-span-full border-primary/20">
@@ -154,7 +169,7 @@ export function CreditTopup() {
         <p className="text-sm text-muted-foreground">Fund your balance with crypto. Credit is available only after the payment is completed.</p>
       </CardHeader>
       <CardContent className="p-5 space-y-5">
-        {!topup ? <><div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2"><Label htmlFor="credit-amount">Amount in USD</Label><Input id="credit-amount" type="number" min="1" max="10000" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} data-testid="input-credit-topup-amount" /><p className="text-xs text-muted-foreground">Minimum $1.00 · Maximum $10,000.00</p></div>
           <div className="space-y-2"><Label>Pay with</Label><Select value={currency} onValueChange={value => { const choice = value as CurrencyChoice; setCurrency(choice); if (choice !== "usdt") setUsdtNetwork(null); }}><SelectTrigger data-testid="select-credit-currency"><SelectValue placeholder="Choose a payment method" /></SelectTrigger><SelectContent>{PAYMENT_CURRENCIES.filter(c => !c.id.startsWith("usdt") && eligibleCryptoIds.includes(c.id)).map(c => <SelectItem value={c.id} key={c.id}>{c.id === "bnbbsc" ? "BNB (BSC) · Native coin" : c.name}</SelectItem>)}{eligibleUsdtNetworks.length > 0 && <SelectItem value="usdt">USDT · Choose network</SelectItem>}</SelectContent></Select>
             {minimumsLoading ? <p className="text-xs text-muted-foreground">Checking payment minimum estimates. Methods stay hidden until the lookup completes.</p> :
@@ -181,16 +196,41 @@ export function CreditTopup() {
             <p id="credit-usdt-network-hint" className="text-xs text-muted-foreground">BSC USDT is a token on BNB Smart Chain; it is not native BNB.</p>
           </fieldset>}
           {!minimumsLoading && !minimumsError && eligibleCryptoIds.length === 0 && eligibleUsdtNetworks.length === 0 && <p className="text-xs text-muted-foreground sm:col-span-2">No payment methods are currently available for this amount. Change the amount or try again later.</p>}
-        </div><Button onClick={createTopup} disabled={submitting || minimumsLoading || minimumsError || !selectedCurrencyAvailable || !Number.isFinite(dollars) || dollars < 1 || dollars > 10000} className="w-full gap-2" data-testid="button-create-credit-topup">{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowDownLeft className="h-4 w-4" />} Create secure top-up</Button></> :
-        <div className="space-y-5">
-          <div className="flex items-center justify-between"><Badge variant="outline" className="gap-2"><Clock3 className="h-3.5 w-3.5" />{label}</Badge><Button variant="ghost" size="sm" onClick={reset} data-testid="button-new-credit-topup">New top-up</Button></div>
-          {status === "finished" || status === "completed" ? <div className="rounded-lg border border-green-500/30 bg-green-500/10 p-4 flex gap-3"><CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" /><div><p className="font-medium">Your account credit is ready.</p><p className="text-sm text-muted-foreground">The balance will update automatically.</p></div></div> :
-          status === "failed" || status === "expired" || status === "refunded" ? <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 flex gap-3"><XCircle className="h-5 w-5 text-destructive shrink-0" /><p className="text-sm">{status === "refunded" ? "The provider refunded this payment and the related account credit was reversed." : "No credit was added. Start a new top-up to try again."}</p></div> :
-          status === "partially_paid" ? <div className="rounded-lg border border-orange-500/30 bg-orange-500/10 p-4 flex gap-3"><AlertCircle className="h-5 w-5 text-orange-500 shrink-0" /><div><p className="font-medium">Payment partially received.</p><p className="text-sm text-muted-foreground">Send the remaining amount to the same address. Credit is added only after the full payment is confirmed.</p></div></div> :
-          <div className="space-y-3"><div className="rounded-lg bg-muted/50 p-4"><p className="text-xs uppercase tracking-wider text-muted-foreground">Send exactly</p><div className="flex items-center justify-between gap-2 mt-1"><span className="font-mono font-semibold">{payment?.pay_amount} {payment?.pay_currency?.toUpperCase()}</span><Button size="icon" variant="ghost" onClick={() => payment?.pay_amount && copy(String(payment.pay_amount))} data-testid="button-copy-topup-amount"><Copy className="h-4 w-4" /></Button></div></div><div className="rounded-lg bg-muted/50 p-4"><p className="text-xs uppercase tracking-wider text-muted-foreground">Payment address</p><div className="flex items-center gap-2 mt-1"><code className="text-xs break-all flex-1">{payment?.pay_address || "Preparing address..."}</code><Button size="icon" variant="ghost" onClick={() => payment?.pay_address && copy(payment.pay_address)} data-testid="button-copy-topup-address"><Copy className="h-4 w-4" /></Button></div></div><p className="text-xs text-muted-foreground">Keep this window open or return later. We never show spendable credit until the network confirms your payment.</p></div>}
-        </div>}
+        </div><Button onClick={createTopup} disabled={submitting || minimumsLoading || minimumsError || !selectedCurrencyAvailable || !Number.isFinite(dollars) || dollars < 1 || dollars > 10000} className="w-full gap-2" data-testid="button-create-credit-topup">{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowDownLeft className="h-4 w-4" />} Create secure top-up</Button>
       </CardContent>
     </Card>
     <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> Credit activity</CardTitle></CardHeader><CardContent className="space-y-2">{activity.length === 0 ? <p className="text-sm text-muted-foreground py-6 text-center">No credit activity yet.</p> : activity.slice(0, 6).map((tx: any) => <div key={tx.id} className="flex items-center justify-between border-b border-border/60 py-3 last:border-0"><div><p className="text-sm font-medium">{String(tx.type).replaceAll("_", " ")}</p><p className="text-xs text-muted-foreground">{new Date(tx.createdAt).toLocaleString()}</p></div><div className="text-right"><p className={tx.amountCents >= 0 ? "text-green-500 font-semibold" : "text-foreground font-semibold"}>{tx.amountCents >= 0 ? "+" : ""}{money(tx.amountCents)}</p><p className="text-xs text-muted-foreground">Balance {money(tx.balanceAfterCents)}</p></div></div>)}</CardContent></Card>
+    <Card className="col-span-full">
+      <CardHeader><CardTitle>Top-up history</CardTitle></CardHeader>
+      <CardContent>
+        {history.isLoading && <p>Loading top-ups…</p>}
+        {history.isError && <Button variant="outline" onClick={() => history.refetch()}>Retry loading top-ups</Button>}
+        {history.data?.length === 0 && <p className="text-sm text-muted-foreground">No top-ups yet.</p>}
+        <ul className="max-h-96 overflow-y-auto divide-y divide-border">
+          {history.data?.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div><p className="font-semibold">{money(item.amountCents)} · {item.payCurrency.toUpperCase()}</p>
+              <p className="text-xs text-muted-foreground">{new Date(item.createdAt).toLocaleString()} · {labels[statusOf(item)] || "Processing payment"}</p></div>
+            <Button variant="outline" size="sm" onClick={() => setSelectedId(item.id)}>View payment</Button>
+          </li>)}
+        </ul>
+      </CardContent>
+    </Card>
+    <Dialog open={!!selectedId} onOpenChange={open => { if (!open) setSelectedId(null); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Top-up payment</DialogTitle><DialogDescription>{topup ? money(topup.amountCents) + " · " + topup.payCurrency.toUpperCase() : "Payment details"}</DialogDescription></DialogHeader>
+        {detail.isLoading && <p>Loading payment…</p>}
+        {detail.isError ? <Button variant="outline" onClick={() => detail.refetch()}>Retry loading payment</Button> : topup && <>
+          <Badge variant="outline" className="w-fit">{labels[status] || "Processing payment"}</Badge>
+          {status === "completed" && <p>Your account credit is ready.</p>}
+          {status === "partially_paid" && <p>A partial payment was received. The invoice amount is the original total.</p>}
+          {topup.payAmount != null && <div><p className="text-sm text-muted-foreground">Invoice amount</p>
+            <div className="flex items-center justify-between gap-2"><span>{topup.payAmount} {topup.payCurrency.toUpperCase()}</span>
+              {status === "waiting" && <Button size="icon" variant="ghost" aria-label="Copy invoice amount" onClick={() => copy(String(topup.payAmount))}><Copy className="h-4 w-4" /></Button>}</div></div>}
+          {topup.payAddress && ["pending", "waiting", "partially_paid"].includes(status) && <div><p className="text-sm text-muted-foreground">Payment address</p>
+            <div className="flex items-center gap-2"><code className="flex-1 break-all">{topup.payAddress}</code>
+              <Button size="icon" variant="ghost" aria-label="Copy payment address" onClick={() => copy(topup.payAddress!)}><Copy className="h-4 w-4" /></Button></div></div>}
+        </>}
+      </DialogContent>
+    </Dialog>
   </div>;
 }
