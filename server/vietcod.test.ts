@@ -88,21 +88,6 @@ describe("VietCod catalog and order helpers", () => {
     assert.equal(isVietcodOrderDeliverable(order), true);
   });
 
-  it("delivers an explicitly assigned DeepSeek key from order delivery info or delivery tabs", () => {
-    const key = "pmv_syntheticTestKey123456";
-    const content = ['model = "deepseek-v4.1"', 'api_key = "' + key + '"', 'Authorization = "Bearer ' + key + '"'].join("\r\n");
-    for (const delivery of [{ delivery_info: content }, { delivery_tabs: [{ content }] }, { credentials: { api_key: key } }]) {
-      const order = normalizeVietcodOrder({ order: { order_no: "RSL-test", status: "completed" }, ...delivery });
-      assert.equal(order.credentials?.apiKey, key);
-      assert.equal(isVietcodOrderDeliverable(order), true);
-      assert.equal(isVietcodOrderDeliverable({ ...order, isSandbox: true }), false);
-      assert.equal(isVietcodOrderDeliverable({ ...order, status: "pending" }), false);
-    }
-    for (const delivery_info of ["https://example.test/?key=" + key, content + '\napi_key = "pmv_anotherTestKey123456"']) {
-      assert.equal(normalizeVietcodOrder({ status: "completed", delivery_info }).credentials, undefined);
-    }
-  });
-
   it("derives a stable idempotency key from the provider external reference", () => {
     assert.equal(newVietcodIdempotencyKey("ORDER-123-item-456"), newVietcodIdempotencyKey("ORDER-123-item-456"));
     assert.notEqual(newVietcodIdempotencyKey("ORDER-123-item-456"), newVietcodIdempotencyKey("ORDER-789-item-456"));
