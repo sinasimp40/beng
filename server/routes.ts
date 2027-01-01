@@ -23,6 +23,7 @@ import { checkMiraiSubKey, CreditAccessError, forwardMiraiSubAnthropicApi, forwa
 import type { CreditTopup, Order, Product } from "@shared/schema";
 import { naturalProductCompare } from "@shared/product-sort";
 import { isStorefrontProduct, toPublicProduct, toAdminProduct, fromAdminProductInput, toCustomerOrder, toCustomerPaymentStatus } from "./public-data";
+import { publicMediaResponse } from "./media-gateway";
 import { createPaymentAccessToken, verifyPaymentAccessToken } from "./payment-access";
 import { adminTrackingPredicate, sanitizeTracking, visitorTracking } from "./visitor-tracking";
 import { accessGatewayLimiter, apiLimiter, authLimiter, imageUploadLimiter, paymentLimiter, checkBruteForce, recordFailedLogin, recordSuccessfulLogin } from "./security";
@@ -767,10 +768,10 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
           }
           if (result.isSandbox) throw new Error("Provider returned a sandbox order; live fulfillment was refused");
           if (!result.credentials?.apiKey) {
-            throw new Error(`VietCod order is awaiting an API key (provider status: ${result.status || "unknown"})`);
+            throw new Error(`Your order is awaiting its API key (status: ${result.status || "unknown"})`);
           }
           if (!isVietcodOrderDeliverable(result)) {
-            throw new Error(`VietCod order is not ready for key delivery (provider status: ${result.status || "unknown"})`);
+            throw new Error(`Your order is not ready for key delivery (status: ${result.status || "unknown"})`);
           }
           const [productId, packageId] = (product.providerPackageCode || "").split("::", 2);
           const setup = deriveVietcodSetupProfile({
@@ -812,9 +813,9 @@ async function fulfillCompletedOrder(orderId: string): Promise<Order | undefined
       } catch (error: any) {
         const previousStatus = order.status;
         const message = String(error?.message || "Provider fulfillment failed").slice(0, 1000);
-        const waitingForVietcodKey = message.startsWith("VietCod order is awaiting an API key");
+        const waitingForProviderKey = message.startsWith("Your order is awaiting its API key");
         const failed = await storage.updateOrder(order.id, {
-          status: waitingForVietcodKey ? "fulfilling" : "fulfillment_failed",
+          status: waitingForProviderKey ? "fulfilling" : "fulfillment_failed",
           deliveryStatus: "pending",
           deliveryLastError: message,
         });
@@ -2998,7 +2999,7 @@ export async function registerRoutes(
     try { return await checkVietcodKey(apiKey, setup); }
     catch (error) {
       if (error instanceof TypeError || error instanceof DOMException && error.name === "TimeoutError") {
-        throw new CreditAccessError("VietCod usage verification is temporarily unavailable. Please try again shortly.", 502);
+        throw new CreditAccessError("Usage verification is temporarily unavailable. Please try again shortly.", 502);
       }
       const upstreamStatus = error && typeof error === "object" && "status" in error ? Number(error.status) : 400;
       const status = upstreamStatus === 429 ? 429 : upstreamStatus >= 500 ? 502 : 400;
@@ -3295,6 +3296,14 @@ export async function registerRoutes(
       }
       res.status(upstream.status);
       if (!upstream.body) return res.end();
+      if (vietcodKey && upstream.ok && /^\/(?:images|videos)(?:[/?]|$)/i.test(upstreamPath) && upstream.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+          try {
+            const payload = publicMediaResponse(await upstream.json(), publicAccessOrigin(req));
+            return res.type("application/json").json(payload);
+          } catch {
+            return res.status(502).type("application/json").json({ error: { message: "Media delivery details are unavailable through the BuyBit gateway." } });
+          }
+      }
       const reader = upstream.body.getReader();
       try {
         while (true) {

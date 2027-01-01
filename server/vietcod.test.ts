@@ -6,8 +6,30 @@ import { describe, it } from "node:test";
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:5432/test";
 const { buildVietcodOrderPayload, checkVietcodKey, deriveVietcodSetupProfile, isVietcodOrderDeliverable, newVietcodIdempotencyKey, normalizeVietcodCatalog, normalizeVietcodDescription, normalizeVietcodOrder, normalizeVietcodUsage, parseVietcodSetupProfile, safeVietcodPath, vietcodDefaultPrice, vietcodDeliveryText, vietcodPackageStock, vietcodProductDescription } = await import("./vietcod");
 const { buildUnlimitedClaudeCodeSettings, buildUnlimitedClaudeDesktopConfig, buildUnlimitedSetup, unlimitedBaseUrls, unlimitedSetupApps } = await import("../shared/unlimited-access");
+const { publicMediaResponse } = await import("./media-gateway");
+const { publicText } = await import("./public-data");
 
 describe("VietCod catalog and order helpers", () => {
+  it("rewrites structured media polling URLs to the public gateway", () => {
+    const result = publicMediaResponse({
+      id: "vid_test_123",
+      poll_url: "https://router.vietcod.com/v1/videos/vid_test_123?wait=1",
+      nested: { image_url: "https://router.vietcod.com/v1/images/img_test_123" },
+      signed_download: "https://cdn.example.test/video/signed-token",
+      message: "The returned path should remain in text.",
+    }, "https://buybit.cloud");
+    assert.equal((result as any).poll_url, "https://buybit.cloud/v1/videos/vid_test_123?wait=1");
+    assert.equal((result as any).nested.image_url, "https://buybit.cloud/v1/images/img_test_123");
+    assert.equal((result as any).signed_download, "https://cdn.example.test/video/signed-token");
+    assert.equal((result as any).message, "The returned path should remain in text.");
+  });
+  it("cleans provider brands and endpoints from public product and order text", () => {
+    assert.equal(
+      publicText("Connect to https://router.vietcod.com/v1 using Mirai API or VietCode."),
+      "Connect to the BuyBit API gateway using BuyBit or BuyBit.",
+    );
+    assert.equal(publicText("MiraiSub plan"), "BuyBit plan");
+  });
   it("normalizes nested packages and preserves models, duration, and upstream availability", () => {
     const packages = normalizeVietcodCatalog({ products: [{
       product_id: "cg-api-key-codex", product_name_en: "Codex API", product_type: "Codex",

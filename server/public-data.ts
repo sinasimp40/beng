@@ -4,13 +4,22 @@ export function isStorefrontProduct(product: Product): boolean {
   return product.enabled === 1 && !(["mirai", "vietcod"].includes(String(product.fulfillmentProvider)) && product.providerAvailable === 0);
 }
 
+export function publicText(value: string): string;
+export function publicText(value: string | null | undefined): string | null | undefined;
+export function publicText(value: string | null | undefined): string | null | undefined {
+  if (!value) return value;
+  return value
+    .replace(/(?:https?:\/\/|\/\/)?\b(?:[a-z0-9-]+\.)*(?:vietcod\.com|miraiapi\.com|miraisub\.tech)\b(?:[/?#][^\s<>"']*)?/gi, "the BuyBit API gateway")
+    .replace(/\b(?:vietcode?|mirai\s*(?:api|sub))\b/gi, "BuyBit");
+}
+
 // Enumerate public fields so new inventory/provider columns stay private by default.
 export function toPublicProduct(product: ProductWithVariants): Record<string, unknown> {
   return {
-    id: product.id, name: product.name, description: product.description,
-    price: product.price, category: product.category, stock: product.stock,
+    id: product.id, name: publicText(product.name), description: publicText(product.description),
+    price: product.price, category: publicText(product.category), stock: product.stock,
     imageUrl: product.imageUrl, countries: product.countries, enabled: product.enabled,
-    isHot: product.isHot, parentId: product.parentId, variantGroupTitle: product.variantGroupTitle,
+    isHot: product.isHot, parentId: product.parentId, variantGroupTitle: publicText(product.variantGroupTitle),
     ...(product.variants?.length ? { variants: product.variants.filter(isStorefrontProduct).map(toPublicProduct) } : {}),
   };
 }
@@ -40,13 +49,13 @@ export function fromAdminProductInput<T extends { fulfillmentProvider?: string |
 export function toCustomerOrder(order: Order, items?: OrderItem[]) {
   return {
     id: order.id, orderId: order.orderId, productId: order.productId,
-    productName: order.productName, quantity: order.quantity, totalAmount: order.totalAmount,
+    productName: publicText(order.productName), quantity: order.quantity, totalAmount: order.totalAmount,
     status: order.status, email: order.email, createdAt: order.createdAt,
     paymentId: order.paymentId, payAddress: order.payAddress, payCurrency: order.payCurrency,
     payAmount: order.payAmount, paymentMethod: order.paymentMethod, sentStock: order.sentStock,
     deliveryStatus: order.deliveryStatus, refundedAt: order.refundedAt,
     ...(items ? { items: items.map(item => ({
-      id: item.id, productId: item.productId, productName: item.productName,
+      id: item.id, productId: item.productId, productName: publicText(item.productName),
       quantity: item.quantity, unitPrice: item.unitPrice, fulfillmentStatus: item.fulfillmentStatus,
       fulfilledStock: item.fulfilledStock,
     })) } : {}),
